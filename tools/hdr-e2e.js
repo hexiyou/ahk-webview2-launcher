@@ -71,6 +71,8 @@ function prepare(port) {
           'X-Sha1: {{#sha1:abc}}',
           'X-B64: {{#base64:demo-user:demo-pass}}',
           'X-B64Ts: {{#base64:{ts}}}',
+          'X-Date: {{#date:yyyyMMddHHmmss}}',
+          'X-DateSign: {{#hmac:demo:{date:yyyy-MM-dd}}}',
           'X-Plain: untouched {{#foo:bar}}',
           'X-Who: {{who}}'
         ],
@@ -134,7 +136,7 @@ function main() {
 
     const h = hits[0];
     console.log('服务端收到的头：');
-    ['x-ts', 'x-nonce', 'x-sign', 'x-fixed', 'x-env', 'x-md5', 'x-sha1', 'x-b64', 'x-b64ts', 'x-plain', 'x-who']
+    ['x-ts', 'x-nonce', 'x-sign', 'x-fixed', 'x-env', 'x-md5', 'x-sha1', 'x-b64', 'x-b64ts', 'x-date', 'x-datesign', 'x-plain', 'x-who']
       .forEach(k => console.log('  ' + k + ' = ' + h[k]));
 
     console.log('');
@@ -161,8 +163,27 @@ function main() {
     ok('X-B64Ts 是时间戳的 Base64', [-2, -1, 0, 1, 2].map(d =>
       Buffer.from(String(base + d), 'utf8').toString('base64')).includes(h['x-b64ts']), h['x-b64ts']);
 
-    ok('认不出来的占位符原样发出', h['x-plain'] === 'untouched {{#foo:bar}}', h['x-plain']);
-    ok('params 变量与函数式占位符共存', h['x-who'] === 'alice', h['x-who']);
+    /* 日期时间：先验形状，再用「服务端收到的那个日期」反推签名。
+       这样不依赖 node 自己的时钟快慢 —— 两次读时钟本来就允许跨秒。 */
+    ok('X-Date 是 14 位本地时间', /^\d{14}$/.test(h['x-date'] || ''), h['x-date']);
+    {
+      const t = String(h['x-date'] || '');
+      const y = Number(t.slice(0, 4)), mo = Number(t.slice(4, 6)) - 1, da = Number(t.slice(6, 8));
+      const ms = new Date(y, mo, da, Number(t.slice(8, 10)), Number(t.slice(10, 12)),
+        Number(t.slice(12, 14))).getTime();
+      ok('X-Date 与当前时刻相差 < 120s', Math.abs(ms - Date.now()) < 120000, h['x-date']);
+      /* 跨零点时两行可能取自不同的日期，前后各留一天 */
+      const cands = [-1, 0, 1].map(d => {
+        const x = new Date(y, mo, da + d);
+        const p = n => String(n).padStart(2, '0');
+        return x.getFullYear() + '-' + p(x.getMonth() + 1) + '-' + p(x.getDate());
+      });
+      const hit = cands.find(d =>
+        h['x-datesign'] === crypto.createHmac('sha256', SECRET).update(d).digest('hex'));
+      ok('X-DateSign 是对同一日期的 HMAC', !!hit, h['x-datesign'] + ' for ' + cands.join('/'));
+    }
+
+    ok('认不出来的占位符原样发出', h['x-plain'] === 'untouched {{#foo:bar}}', h['x-plain']);    ok('params 变量与函数式占位符共存', h['x-who'] === 'alice', h['x-who']);
 
     /* 动态性：两次请求的签名必须不一样（同一秒内也会因 nonce/ts 不同而不同） */
     const h2 = hits[1] || {};

@@ -171,7 +171,7 @@ wv2-launcher/
 │  ├─ out-check.js       控制台输出实测：AllocConsole 造真控制台，写进去再读回来比对
 │  ├─ out-probe.ahk      上面那个脚本注入到 launcher.ahk 副本里的检查项
 │  ├─ sched-check.js     定时调度实测：真等一个 at 时刻和一次 every，含 runOnStart 与 hidden 条目（29 项）
-│  ├─ hdr-check.js       请求头动态值：抽出 AHK 函数单跑，用 crypto 对照摘要/HMAC/Base64/文件（58 项）
+│  ├─ hdr-check.js       请求头动态值：抽出 AHK 函数单跑，用 crypto 对照摘要/HMAC/Base64/文件（87 项）
 │  ├─ hdr-e2e.js         请求头动态值端到端：本地回显服务看真实收到的头（加 --exe 测编译版）
 │  ├─ wh-cli-check.js    --webhook 的 --json/--body：真跑子进程，验输出与退出码（37 项，加 --exe 测编译版）
 │  ├─ jsonui-check.js    JSON 树真机渲染：注入 JS 点折叠/搜索/量缩进，并验证 hidden 条目不上界面（45 项）
@@ -215,7 +215,7 @@ wv2-launcher/
 > node tools/sched-check.js    # 真等一次定时触发，约 1 分钟（配了 schedules 才会写 sched.log；含 hidden 条目）
 > node tools/cb-check.js       # 回调端到端：真请求、真回调、真起进程（29 项，会弹两个 1 秒自动关的提示框；沙箱主窗口在屏幕外，故走自绘那套）
 > node tools/cfg-e2e.js        # {{@config}} 端到端：对象体 / 字符串体 / b64 头 / 与参数混用 / 拼错拦截（18 项）
-> node tools/hdr-check.js      # 请求头动态值：时间戳/随机/环境变量/md5~sha512/Base64/HMAC/文件与 crypto 对照（58 项）
+> node tools/hdr-check.js      # 请求头动态值：时间戳/随机/环境变量/md5~sha512/Base64/HMAC/文件与 crypto 对照（87 项）
 > node tools/hdr-e2e.js        # 真发一次请求，看服务端收到的签名头（加 --exe 测编译版）
 > node tools/wh-cli-check.js   # --webhook --json/--body：真进程跑一遍，验输出与退出码（加 --exe 测编译版）
 > node tools/jsonui-check.js   # 真 WebView2 里点折叠/搜索/量缩进（加 --shot 停住方便截图）
@@ -760,6 +760,11 @@ brands 一起换，指纹必须一模一样；反过来，改分辨率 / 核数 
 |---|---|
 | `{{#ts}}` | Unix 秒（10 位） |
 | `{{#tsms}}` | Unix 毫秒（13 位） |
+| `{{#date}}` | 本地日期 `2026-11-22` |
+| `{{#date:yyyyMMdd-HHmmss}}` | 本地时间，格式自定义（token 见下） |
+| `{{#time}}` | 本地时间 `15:25:32` |
+| `{{#utc}}` | ISO 8601 UTC `2026-11-22T07:25:32Z` |
+| `{{#utc:yyyy-MM-dd}}` | UTC 的任意格式 |
 | `{{#uuid}}` | UUID v4 |
 | `{{#nonce:16}}` | 16 位随机小写字母数字（默认 16，上限 128） |
 | `{{#env:NAME}}` | 环境变量 `NAME` 的值（取不到就报错，不会给空串） |
@@ -782,12 +787,42 @@ brands 一起换，指纹必须一模一样；反过来，改分辨率 / 核数 
 这批算法全部走 **Windows 自带实现**，没有第三方 DLL、没有外部 exe：摘要和 HMAC 用 `bcrypt`，
 Base64 用 `crypt32` 的 `CryptBinaryToStringW`。所以编译成 exe 之后一样能用，不用额外打包什么。
 
+日期时间那三个（`{{#date}}` / `{{#time}}` / `{{#utc}}`）的格式串用固定 token，**大小写有意义**：
+
+| token | 含义 | 例 |
+|---|---|---|
+| `yyyy` / `yy` | 四位 / 两位年 | 2026 / 26 |
+| `MM` / `M` | 月，补零 / 不补 | 11 / 11 |
+| `MMM` / `MMMM` | 月份简称 / 全称 | 11月 / 十一月 |
+| `dd` / `d` | 日，补零 / 不补 | 05 / 5 |
+| `ddd` / `dddd` | 星期简称 / 全称 | 周日 / 星期日 |
+| `HH` / `H` | 24 小时制，补零 / 不补 | 09 / 9 |
+| `hh` / `h` | 12 小时制，补零 / 不补 | 09 / 9 |
+| `mm` / `m` | 分，补零 / 不补 | 05 / 5 |
+| `ss` / `s` | 秒，补零 / 不补 | 07 / 7 |
+| `SSS` | 毫秒，三位 | 042 |
+| `tt` / `t` | 上午/下午、A/P | 下午 / 下 |
+| `X` / `x` | Unix 秒 / 毫秒 | 1795332617 |
+| 其它字符 | 原样输出（`年` `-` `:` `/` 都是） | — |
+
+`M` 是月、`m` 是分；`H` 是 24 小时制、`h` 是 12 小时制 —— 与 .NET / Java 的约定一致。
+格式里要出现 token 字母本身（ISO 8601 的 `T`、`Z`，或者单词 `at`），**用单引号包住**：
+`{{#date:yyyy-MM-dd'T'HH:mm:ss}}`。
+
+`{{#date}}` 缺省 `yyyy-MM-dd`，`{{#time}}` 缺省 `HH:mm:ss`，`{{#utc}}` 缺省
+`yyyy-MM-ddTHH:mm:ss'Z'`（标准 ISO 8601）。三个名字共用一套实现，区别只在于缺省格式
+和时区，所以 `{{#time:yyyyMMdd}}` 一样能用。
+
+`MMM` / `MMMM` / `ddd` / `dddd` / `tt` / `t` 是**本地化**名称，随系统语言变；
+数值 token 不会。时间取本机时区，不输出 `+08:00` 这种偏移量 —— 要标准 UTC 就写 `{{#utc}}`。
+
 摘要 / Base64 / HMAC 这几个"吃文本"的函数，参数里也可以引用**单花括号**动态值，
 里层先展开、外层拿结果去算：
 
 ```json
 "headers": [
   "X-Timestamp: {{#ts}}",
+  "X-Date: {{#date:yyyyMMdd}}",
   "X-Nonce: {{#nonce:16}}",
   "X-Signature: {{#hmac:demo:{ts}}}",
   "X-Trace: {{#uuid}}",
@@ -2296,6 +2331,9 @@ Windows 计划任务或别的工具，让它们调 `ql run <条目>` 就行（�
 - `{{#…}}` 动态值只做"算一个字符串"：摘要 / Base64 / HMAC 之外没有加密与公钥签名
   （AES、RSA、JWT 组装这类需要额外实现，可以按需再加）；`SIG_KEYS` 是源码里的明文表，
   防的是"翻配置的人"，不是逆向（见「九」限制 2）。
+- `{{#date}}` / `{{#time}}` / `{{#utc}}` 只输出**本机/UTC 时刻**，不做「加一天」「本月第一天」
+  这类运算；`MMM` 这些名称随系统语言，同一份配置在中文和英文系统上算出来的字符串不同
+  （数值 token 不受影响）。
 - **UNC 路径**：只有 `workdir` 是 UNC 时才需要特殊照顾（已自动 `pushd`），但共享掉线时
   `FileExist` 会阻塞约 2 秒才失败；首次访问共享的冷启动也可能要好几秒（系统 SMB + 杀软扫描）。
   补全 `\\服务器` 只列共享，**不列网络上的服务器名**（那要靠"浏览网络"，会慢且可能弹框）。

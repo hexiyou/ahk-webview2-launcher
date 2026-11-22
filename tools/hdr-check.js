@@ -1,5 +1,5 @@
 /* ============================================================
-   请求头动态值实测：{{#ts}} {{#uuid}} {{#nonce:N}} {{#env:NAME}}
+   请求头动态值实测：{{#ts}} {{#uuid}} {{#nonce:N}} {{#env:NAME}} {{#date:格式}}
                       {{#md5|sha1|sha256|sha384|sha512}} {{#base64[url]}} {{#hmac[-算法]}}
 
    这些函数只存在于 AHK 侧，前端跑不到，所以不能像 app.js 那样直接 require。
@@ -38,7 +38,7 @@ function build() {
   const keys = /global SIG_KEYS := Map\([\s\S]*?\n\)/.exec(src);
   if (!keys) throw new Error('找不到 SIG_KEYS 定义');
 
-  const fns = ['HdrExpand', 'HdrEval', 'HdrInline', 'HdrEnv', 'HashAlgo', 'HdrLine'
+  const fns = ['HdrExpand', 'HdrEval', 'HdrInline', 'HdrEnv', 'HdrDate', 'DtFormat', 'DtPart', 'HashAlgo', 'HdrLine'
     , 'UuidV4', 'RandAlnum', 'HashHex', 'B64Encode'
     , 'HdrFile', 'HdrFileHash', 'ReadBlob', 'IsBinaryBlob', 'B64OfBlob', 'HashHexBytes'
     , 'FileTargetPath', 'ReadTextFile', 'UriDecode', 'ExpandEnvVars', 'FmtBytes', 'CleanComError']
@@ -95,6 +95,32 @@ Log('uuid=' HdrExpand('{{#uuid}}'))
 Log('nonce16=' HdrExpand('{{#nonce}}'))
 Log('nonce8=' HdrExpand('{{#nonce:8}}'))
 Log('nonce_big=' HdrExpand('{{#nonce:999}}'))
+Log('date_def=' HdrExpand('{{#date}}'))
+Log('date_iso=' HdrExpand('{{#date:yyyy-MM-dd HH:mm:ss}}'))
+Log('date_compact=' HdrExpand('{{#date:yyyyMMddHHmmss}}'))
+Log('date_ymd=' HdrExpand('{{#date:yyyy-MM-dd}}'))
+Log('date_cn=' HdrExpand('{{#date:yyyy年MM月dd日}}'))
+Log('date_quote=' HdrExpand("{{#date:yyyy'T'MM}}"))
+Log('date_openq=' HdrExpand("{{#date:yyyy'}}"))
+Log('date_12=' HdrExpand('{{#date:h tt}}'))
+Log('date_12p=' HdrExpand('{{#date:hh}}'))
+Log('date_ms=' HdrExpand('{{#date:SSS}}'))
+Log('date_X=' HdrExpand('{{#date:X}}'))
+Log('date_x=' HdrExpand('{{#date:x}}'))
+Log('date_M=' HdrExpand('{{#date:M}}'))
+Log('date_d=' HdrExpand('{{#date:d}}'))
+Log('date_H=' HdrExpand('{{#date:H}}'))
+Log('date_m=' HdrExpand('{{#date:m}}'))
+Log('date_s=' HdrExpand('{{#date:s}}'))
+Log('date_day=' HdrExpand('{{#date:ddd}}'))
+Log('date_month=' HdrExpand('{{#date:MMM}}'))
+Log('date_nested=' HdrExpand('{{#hmac:demo:{date:yyyy-MM-dd}}}'))
+Log('date_nested2=' HdrExpand('{{#hmac:demo:{date}}}'))
+Log('time_def=' HdrExpand('{{#time}}'))
+Log('time_fmt=' HdrExpand('{{#time:HHmmss}}'))
+Log('utc_def=' HdrExpand('{{#utc}}'))
+Log('utc_ymd=' HdrExpand('{{#utc:yyyy-MM-dd}}'))
+Log('date_body=' HdrExpand('{"d": "{{#date:yyyy-MM-dd}}", "n": 1}'))
 Log('sha256_abc=' HdrExpand('{{#sha256:abc}}'))
 Log('sha256_empty=' HdrExpand('{{#sha256:}}'))
 Log('hmac_abc=' HdrExpand('{{#hmac:demo:abc}}'))
@@ -197,6 +223,66 @@ function main() {
   check('{{#nonce}} 默认 16 位', /^[a-z0-9]{16}$/.test(kv.nonce16 || ''), kv.nonce16);
   check('{{#nonce:8}} 是 8 位', /^[a-z0-9]{8}$/.test(kv.nonce8 || ''), kv.nonce8);
   check('{{#nonce:999}} 回落到 16 位', /^[a-z0-9]{16}$/.test(kv.nonce_big || ''), kv.nonce_big);
+
+  console.log('\n== 日期时间（{{#date}} / {{#time}} / {{#utc}}）==');
+  const pad = n => String(n).padStart(2, '0');
+  const nowMs = Date.now();
+  const hms = s => {
+    const m = /^(\d{1,2}):(\d{2}):(\d{2})$/.exec(s || '');
+    return m ? Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) : NaN;
+  };
+  /* AHK 与 node 是两次独立的「现在」，所以时间点用 ±120s 容差、形状用正则；
+     只有「同一次 AHK 输出之间」的互相比对才敢要求严格相等 */
+  check('{{#date}} 缺省 yyyy-MM-dd', /^\d{4}-\d{2}-\d{2}$/.test(kv.date_def || ''), kv.date_def);
+  const isoMs = Date.parse((kv.date_iso || '').replace(' ', 'T'));
+  check('{{#date:yyyy-MM-dd HH:mm:ss}} 是本地时间（±120s）',
+    Number.isFinite(isoMs) && Math.abs(isoMs - nowMs) < 120000,
+    kv.date_iso + ' vs ' + new Date(nowMs).toLocaleString());
+  check('{{#date:yyyyMMddHHmmss}} 是 14 位数字', /^\d{14}$/.test(kv.date_compact || ''), kv.date_compact);
+  check('紧凑写法与 ISO 同一天', (kv.date_compact || '').slice(0, 8) === (kv.date_ymd || '').replace(/-/g, ''),
+    kv.date_compact + ' vs ' + kv.date_ymd);
+  check('中文字面量原样保留', /^\d{4}年\d{2}月\d{2}日$/.test(kv.date_cn || ''), kv.date_cn);
+  check("单引号里的 T 不当 token", /^\d{4}T\d{2}$/.test(kv.date_quote || ''), kv.date_quote);
+  check('落单的单引号不吞掉后面', /^\d{4}'$/.test(kv.date_openq || ''), kv.date_openq);
+  check('{{#date:SSS}} 三位毫秒', /^\d{3}$/.test(kv.date_ms || ''), kv.date_ms);
+  check('{{#date:X}} 约等于当前 Unix 秒', Math.abs(Number(kv.date_X) - nowMs / 1000) < 120, kv.date_X);
+  check('{{#date:x}} 约等于当前 Unix 毫秒', Math.abs(Number(kv.date_x) - nowMs) < 120000, kv.date_x);
+  check('{{#date:M}} 与 ISO 月份一致、无补零',
+    kv.date_M === String(Number((kv.date_ymd || '').slice(5, 7))), kv.date_M + ' vs ' + kv.date_ymd);
+  check('{{#date:d}} 与 ISO 日期一致、无补零',
+    kv.date_d === String(Number((kv.date_ymd || '').slice(8, 10))), kv.date_d + ' vs ' + kv.date_ymd);
+  check('{{#date:H}} 与 ISO 小时一致、无补零',
+    kv.date_H === String(Number((kv.date_iso || '').slice(11, 13))), kv.date_H + ' vs ' + kv.date_iso);
+  check('{{#date:m}} / {{#date:s}} 与 ISO 一致',
+    kv.date_m === String(Number((kv.date_iso || '').slice(14, 16))) &&
+    kv.date_s === String(Number((kv.date_iso || '').slice(17, 19))),
+    kv.date_m + ':' + kv.date_s + ' vs ' + kv.date_iso);
+  check('12 小时制 + AM/PM 拼得出来', /^\d{1,2} \S+$/.test(kv.date_12 || ''), kv.date_12);
+  check('hh 两位数、且与 h 是同一个钟点',
+    /^\d{2}$/.test(kv.date_12p || '') && Number(kv.date_12p) >= 1 && Number(kv.date_12p) <= 12 &&
+    Number(kv.date_12p) === Number((kv.date_12 || ' ').split(' ')[0]),
+    kv.date_12p + ' vs ' + kv.date_12);
+  check('ddd 是星期名（本地化）', /^\S{1,12}$/.test(kv.date_day || ''), kv.date_day);
+  check('MMM 是月份名（本地化）', /^\S{1,12}$/.test(kv.date_month || ''), kv.date_month);
+  /* 跨零点的那一秒里 date_ymd 与 date_def 可能差一天，两个都试一下 */
+  const nestedDateOk = [kv.date_ymd, kv.date_def].some(d =>
+    kv.date_nested === crypto.createHmac('sha256', SECRET).update(d).digest('hex'));
+  check('{{#hmac:demo:{date:yyyy-MM-dd}}} 里层先展开', nestedDateOk, kv.date_nested);
+  const nestedDateDefaultOk = [kv.date_ymd, kv.date_def].some(d =>
+    kv.date_nested2 === crypto.createHmac('sha256', SECRET).update(d).digest('hex'));
+  check('{{#hmac:demo:{date}}} 缺省格式也能嵌套', nestedDateDefaultOk, kv.date_nested2);
+  check('{{#time}} 缺省 HH:mm:ss', /^\d{2}:\d{2}:\d{2}$/.test(kv.time_def || ''), kv.time_def);
+  check('{{#time}} 与 ISO 那行是同一个钟点（±2s）',
+    Math.abs(hms(kv.time_def) - hms((kv.date_iso || '').slice(11))) <= 2 ||
+    Math.abs(hms(kv.time_def) - hms((kv.date_iso || '').slice(11))) >= 86398,
+    kv.time_def + ' vs ' + kv.date_iso);
+  check('{{#time:HHmmss}} 去掉了分隔符',
+    (kv.time_fmt || '') === (kv.time_def || '').replace(/:/g, ''), kv.time_fmt + ' vs ' + kv.time_def);
+  check('{{#utc}} 是 ISO 8601 带 Z', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(kv.utc_def || ''), kv.utc_def);
+  check('{{#utc}} 与当前时刻相差 < 120s', Math.abs(Date.parse(kv.utc_def) - nowMs) < 120000, kv.utc_def);
+  check('{{#utc:yyyy-MM-dd}} 只留日期', /^\d{4}-\d{2}-\d{2}$/.test(kv.utc_ymd || ''), kv.utc_ymd);
+  check('请求体里的日期同样展开',
+    /^\{"d": "\d{4}-\d{2}-\d{2}", "n": 1\}$/.test(kv.date_body || ''), kv.date_body);
 
   console.log('\n== 摘要 ==');
   const sha = crypto.createHash('sha256').update('abc').digest('hex');

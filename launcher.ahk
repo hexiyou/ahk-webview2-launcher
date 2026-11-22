@@ -2851,6 +2851,10 @@ WriteReply(path, json) {
 ;  支持（全部走 Windows 自带实现，不引第三方 DLL / 外部 exe）：
 ;    {{#ts}}                    Unix 秒
 ;    {{#tsms}}                  Unix 毫秒
+;    {{#date}}                  本地日期 2026-11-22
+;    {{#date:yyyyMMdd-HHmmss}}  本地时间，按 token 自定义（见 HdrDate 的注释）
+;    {{#time}}                  本地时间 15:25:32
+;    {{#utc}}                   ISO 8601 UTC，2026-11-22T07:25:32Z
 ;    {{#uuid}}                  UUID v4
 ;    {{#nonce:16}}              N 位随机小写字母数字（默认 16，上限 128）
 ;    {{#env:NAME}}              环境变量 NAME 的值（取不到就报错，不给空串）
@@ -2867,7 +2871,8 @@ WriteReply(path, json) {
 ;  —— 为什么不是 {{#hmac:demo:{{#ts}}}}：内层收尾紧跟外层收尾会凑出 }}}}，
 ;  那是前端「输出字面 }}」的逃生口（见 ui/app.js 的 TPL_RE），会被吃成 }}，
 ;  于是签名占位符少两个括号、整条失效。单花括号两头都不碰，最省事。
-;  单花括号只认 ts / tsms / uuid / nonce / machine，不支持再套 hmac（避免递归自套）。
+;  单花括号只认 ts / tsms / uuid / nonce / machine / date / time / utc，
+;  不支持再套 hmac（避免递归自套）。
 ; ============================================================================
 ; ---------------------------------------------------------------------------
 ;  设备指纹 · 第一套：机器码 {{#machine}}
@@ -3244,6 +3249,10 @@ HdrEval(expr) {
             return {ok: true, val: RandAlnum(n)}
         case 'env':
             return {ok: true, val: HdrEnv(rest)}
+        /* 日期时间：三个名字共用一份实现，区别只在「缺省格式」和「时区」。
+           {{#date}} / {{#date:yyyyMMdd}} / {{#time:HHmm}} / {{#utc:yyyy-MM-dd}} */
+        case 'date', 'time', 'utc':
+            return {ok: true, val: HdrDate(name, rest)}
         /* file 系列的结果是文件内容，不是模板 —— 打上 nore，HdrExpand 不会再展开它 */
         case 'file':
             return {ok: true, val: HdrFile(rest, 'text'), nore: 1}
@@ -3283,6 +3292,126 @@ HdrEnv(name) {
     if (v = '')
         throw Error('环境变量「' name '」没有定义或为空')
     return v
+}
+
+/* {{#date}} / {{#time}} / {{#utc}} —— 把「现在」格式化成任意形状的字符串。
+
+   缺省值按用途给：date → 2026-11-22，time → 15:25:32，
+   utc → 2026-11-22T07:25:32Z（ISO 8601）。带冒号就是自定义格式。
+
+   token 表（长 token 优先匹配，其余字符原样输出）：
+       yyyy yy   MMMM MMM MM M   dddd ddd dd d
+       HH H      hh h            mm m          ss s
+       SSS       tt t            X x
+   字面量里出现 token 字母时用单引号包起来：'T' / 'Z' / 'at'。
+   于是 {{#date:yyyy-MM-dd'T'HH:mm:ss}} 就是本地时间的 ISO 8601 写法。
+
+   为什么不直接把格式串交给 FormatTime：它没有毫秒（SSS 得自己拼），也不认
+   X / x —— 而备份文件名、缓存戳这类场景最常用的恰恰是这两样。自己扫一遍
+   token 还能把「M 是月、m 是分」钉死，不随版本或区域设置变。
+   MMM / MMMM / ddd / dddd / tt / t 仍交给 FormatTime：那是本地化名称，
+   正该由系统语言决定。
+
+   时间只读一次（A_Now / A_NowUTC），一条格式里所有 token 属于同一个瞬间，
+   不会出现「秒已经跳到 00、分还停在 59」的错位。 */
+HdrDate(kind, fmt) {
+    fmt := Trim(fmt, ' ' . "`t")
+    if (fmt = '') {
+        if (kind = 'date')
+            fmt := 'yyyy-MM-dd'
+        else if (kind = 'time')
+            fmt := 'HH:mm:ss'
+        else
+            fmt := "yyyy-MM-ddTHH:mm:ss'Z'"
+    }
+    return DtFormat(fmt, kind = 'utc')
+}
+
+DtFormat(fmt, utc := false) {
+    /* 长 token 必须排在短的前面，否则 MM 会被 M 先吃掉一位 */
+    static TOK := ['yyyy', 'MMMM', 'dddd', 'MMM', 'ddd', 'yy', 'MM', 'dd', 'HH', 'hh', 'mm', 'ss', 'SSS', 'tt', 'M', 'd', 'H', 'h', 'm', 's', 't', 'X', 'x']
+    ts := utc ? A_NowUTC : A_Now
+    sec := DateDiff(A_NowUTC, '19700101000000', 'Seconds')
+    out := ''
+    i := 1
+    n := StrLen(fmt)
+    while (i <= n) {
+        c := SubStr(fmt, i, 1)
+        if (c = "'") {
+            /* 单引号包字面量：'T'、'Z'、'年'。没有收尾引号就按普通字符处理，
+               免得一个字面量写漏把后面的格式全吞掉。 */
+            j := InStr(fmt, "'", false, i + 1)
+            if j {
+                out .= SubStr(fmt, i + 1, j - i - 1)
+                i := j + 1
+                continue
+            }
+        }
+        hit := ''
+        for t in TOK {
+            /* 必须用 == ：AHK 的 = 对字符串**大小写不敏感**，用 = 的话
+               mm 会先被 MM（月）吃掉、SSS 会被拆成两个 ss、ISO 里的 T 会被当成
+               12 小时制的 t 输出「上午」。（switch 反过来是敏感的，坑只在 = 上。） */
+            if (SubStr(fmt, i, StrLen(t)) == t) {
+                hit := t
+                break
+            }
+        }
+        if (hit = '') {
+            out .= c
+            i += 1
+        } else {
+            out .= DtPart(hit, ts, sec)
+            i += StrLen(hit)
+        }
+    }
+    return out
+}
+
+DtPart(tok, ts, sec) {
+    /* 逐项用 == 比，和上面 token 匹配保持同一种「大小写敏感」写法 ——
+       免得后来有人照 switch 的写法改回 =，把 M/m、H/h 又撞在一起。 */
+    if (tok == 'yyyy')
+        return SubStr(ts, 1, 4)
+    if (tok == 'yy')
+        return SubStr(ts, 3, 2)
+    if (tok == 'MM')
+        return SubStr(ts, 5, 2)
+    if (tok == 'M')
+        return String(Integer(SubStr(ts, 5, 2)))
+    if (tok == 'MMM' || tok == 'MMMM')
+        return FormatTime(ts, tok)
+    if (tok == 'dd')
+        return SubStr(ts, 7, 2)
+    if (tok == 'd')
+        return String(Integer(SubStr(ts, 7, 2)))
+    if (tok == 'ddd' || tok == 'dddd')
+        return FormatTime(ts, tok)
+    if (tok == 'HH')
+        return SubStr(ts, 9, 2)
+    if (tok == 'H')
+        return String(Integer(SubStr(ts, 9, 2)))
+    if (tok == 'hh' || tok == 'h') {
+        h12 := Integer(Mod(Integer(SubStr(ts, 9, 2)) + 11, 12)) + 1
+        return (tok == 'hh') ? Format('{:02}', h12) : String(h12)
+    }
+    if (tok == 'mm')
+        return SubStr(ts, 11, 2)
+    if (tok == 'm')
+        return String(Integer(SubStr(ts, 11, 2)))
+    if (tok == 'ss')
+        return SubStr(ts, 13, 2)
+    if (tok == 's')
+        return String(Integer(SubStr(ts, 13, 2)))
+    if (tok == 'SSS')
+        return Format('{:03}', A_MSec)
+    if (tok == 'tt' || tok == 't')
+        return FormatTime(ts, tok)
+    if (tok == 'X')
+        return String(sec)
+    if (tok == 'x')
+        return String(sec * 1000 + A_MSec)
+    return tok
 }
 
 /* {{#file:路径}} / {{#file-raw:路径}} / {{#filebase64:路径}} / {{#filehash:算法:路径}}
@@ -3467,7 +3596,8 @@ HdrInline(s) {
     m := ''
     while RegExMatch(s, '\{([a-z][\w]*)(?::([^{}]*))?\}', &m, pos) {
         name := m[1]
-        if (name = 'ts' || name = 'tsms' || name = 'uuid' || name = 'nonce' || name = 'machine') {
+        if (name = 'ts' || name = 'tsms' || name = 'uuid' || name = 'nonce' || name = 'machine'
+            || name = 'date' || name = 'time' || name = 'utc') {
             r := HdrEval(m[2] = '' ? name : name ':' m[2])
             out .= SubStr(s, pos, m.Pos - pos) . (r.ok ? r.val : m[0])
         } else {
