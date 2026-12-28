@@ -103,6 +103,13 @@ function main() {
   fs.mkdirSync(path.join(OUT, 'lib'), { recursive: true });
   fs.copyFileSync(path.join(ROOT, 'lib', 'WebView2Loader.dll'),
     path.join(OUT, 'lib', 'WebView2Loader.dll'));
+  /* libcurl：只在条目配了 bindIp 时才加载（WinHttp 仍是缺省路径）。
+     不随包也能跑，缺了它只是绑定源 IP 的条目会明确报错。 */
+  if (fs.existsSync(path.join(ROOT, 'lib', 'libcurl-x64.dll'))) {
+    fs.copyFileSync(path.join(ROOT, 'lib', 'libcurl-x64.dll'),
+      path.join(OUT, 'lib', 'libcurl-x64.dll'));
+    copyDir(path.join(ROOT, 'lib', 'curl-licenses'), path.join(OUT, 'lib', 'curl-licenses'));
+  }
   fs.mkdirSync(path.join(OUT, 'runtime'), { recursive: true });
   fs.copyFileSync(BASE, path.join(OUT, 'runtime', 'AutoHotkey64.exe'));
   /* 老版本 dist 里可能有这两个残留，清掉免得让人以为还在用 */

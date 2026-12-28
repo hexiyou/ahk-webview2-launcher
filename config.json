@@ -438,6 +438,48 @@
       "backup": false,
       "timeout": 30,
       "accent": "#0ea5e9"
+    },
+    {
+      "id": "dbg-bindip-webhook",
+      "name": "调试：绑定源 IP 的 webhook",
+      "subtitle": "bindIp=127.0.0.1 · 走 libcurl 通道（示例地址，按需改）",
+      "keywords": [
+        "bindip",
+        "debug",
+        "webhook",
+        "绑定源ip"
+      ],
+      "icon": "🌐",
+      "type": "webhook",
+      "group": "net",
+      "target": "http://127.0.0.1:8080/ping",
+      "method": "GET",
+      "bindIp": "127.0.0.1",
+      "timeout": 10,
+      "pinned": false,
+      "accent": "#f59e0b"
+    },
+    {
+      "id": "dbg-bindip-download",
+      "name": "调试：绑定源 IP 的下载",
+      "subtitle": "bindIp=127.0.0.1 · 走 libcurl 通道（示例地址，按需改）",
+      "keywords": [
+        "bindip",
+        "debug",
+        "download",
+        "绑定源ip"
+      ],
+      "icon": "⬇",
+      "type": "download",
+      "group": "net",
+      "target": "http://127.0.0.1:8080/ping",
+      "savePath": "%TEMP%",
+      "fileName": "bindip-debug.txt",
+      "bindIp": "127.0.0.1",
+      "onExists": "overwrite",
+      "backup": false,
+      "timeout": 10,
+      "accent": "#f59e0b"
     }
   ],
   "groups": [

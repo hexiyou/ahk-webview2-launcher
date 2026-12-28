@@ -10,6 +10,7 @@
 ;    ui/                 前端界面（HTML + CSS + JS）
 ;    lib/WebView2/       thqby 的 WebView2 COM 绑定库（MIT）
 ;    lib/WebView2Loader.dll
+;    lib/libcurl-x64.dll  curl 官方 Windows 构建（只在条目配了 bindIp 时加载）
 ;
 ;  通信：JS --chrome.webview.postMessage--> AHK；AHK --PostWebMessageAsJson--> JS
 ; ============================================================================
@@ -29,6 +30,7 @@ global CFG_PATH   := SCRIPT_DIR '\config.json'
 global USAGE_PATH := SCRIPT_DIR '\usage.json'
 global UI_PATH    := SCRIPT_DIR '\ui\index.html'
 global DLL_PATH   := SCRIPT_DIR '\lib\WebView2Loader.dll'
+global CURL_DLL   := SCRIPT_DIR '\lib\libcurl-x64.dll'   ; 只在 bindIp 非空时加载，缺了它 WinHttp 路径照常
 global DATA_DIR   := SCRIPT_DIR '\.webview2'
 global ICON_DIR   := A_Temp '\quicklaunch-icons'
 global HTTP_DIR   := A_Temp '\quicklaunch-http'
@@ -1291,6 +1293,7 @@ DoWebhook(raw) {
         method := 'GET'
     timeout := JsonNum(raw, 'timeout', 15)
     timeout := (timeout > 0) ? Min(timeout, 120) : 15
+    bindIp := Trim(JsonStr(raw, 'bindIp'), ' `t')
 
     dir := HTTP_DIR '\' id
     try DirCreate(dir)
@@ -1377,6 +1380,8 @@ DoWebhook(raw) {
     spec := dir '\spec.ini'
     IniWrite(method, spec, 'req', 'Method')
     IniWrite(url, spec, 'req', 'Url')
+    if (bindIp != '')
+        IniWrite(bindIp, spec, 'req', 'BindIp')
     IniWrite(timeout, spec, 'req', 'Timeout')
     IniWrite(dir '\h.txt', spec, 'req', 'HeadersFile')
     IniWrite(bodyPath, spec, 'req', 'BodyFile')
@@ -1998,6 +2003,7 @@ DoDownload(raw) {
         backup:   JsonNum(raw, 'backup', 1) ? true : false,
         reload:   JsonNum(raw, 'reload', 0) ? true : false,
         headers:  JsonStrArray(raw, 'headers'),
+        bindIp:   Trim(JsonStr(raw, 'bindIp'), ' `t'),
         purpose:  ''
     })
 }
@@ -2041,6 +2047,7 @@ StartDownload(cfg) {
     }
     id := cfg.id != '' ? cfg.id : 'd' A_TickCount
     timeout := (cfg.timeout > 0) ? Min(cfg.timeout, 120) : 15
+    bindIp := cfg.HasOwnProp('bindIp') ? Trim(cfg.bindIp, ' `t') : ''
 
     saveDir := Trim(cfg.saveDir, ' `t')
     if (saveDir = '') {
@@ -2083,6 +2090,8 @@ StartDownload(cfg) {
     IniWrite('download', spec, 'req', 'Mode')
     IniWrite('GET', spec, 'req', 'Method')
     IniWrite(cfg.url, spec, 'req', 'Url')
+    if (bindIp != '')
+        IniWrite(bindIp, spec, 'req', 'BindIp')
     IniWrite(timeout, spec, 'req', 'Timeout')
     IniWrite(dir '\h.txt', spec, 'req', 'HeadersFile')
     IniWrite(dir '\b.txt', spec, 'req', 'BodyFile')
@@ -4195,6 +4204,7 @@ WebhookMain(spec, opt := '') {
     bodyFile := IniRead(spec, 'req', 'BodyFile', '')
     bodyKind := IniRead(spec, 'req', 'BodyKind', 'text')
     outDir   := IniRead(spec, 'req', 'OutDir', '')
+    bindIp   := Trim(IniRead(spec, 'req', 'BindIp', ''), ' `t')
 
     ; download 专用
     saveDir  := IniRead(spec, 'dl', 'SaveDir', '')
@@ -4220,63 +4230,84 @@ WebhookMain(spec, opt := '') {
     dl := { file: '', name: '', size: 0, skipped: 0, backup: '' }
     t0 := A_TickCount
 
+    curlFile := ''
     try {
-        req := ComObject('WinHttp.WinHttpRequest.5.1')
-
-        ; 四个超时都按用户设置（毫秒）：解析 / 连接 / 发送 / 接收
-        ms := Max(timeout, 1) * 1000
-        try req.SetTimeouts(ms, ms, ms, ms)
-
-        req.Open(method, url, false)
-
-        ; 先给一个默认 UA：GitHub 之类没有 UA 会直接 403；用户自己设了就以用户的为准
-        try req.SetRequestHeader('User-Agent', 'QuickLaunch/1.0 (AutoHotkey + WebView2)')
-
-        if (hdrsFile != '' && FileExist(hdrsFile)) {
-            Loop Read, hdrsFile {
-                line := Trim(A_LoopReadLine)
-                if (line = '' || SubStr(line, 1, 1) = ';')
-                    continue
-                p := InStr(line, ':')
-                if (p < 2)
-                    continue
-                try req.SetRequestHeader(Trim(SubStr(line, 1, p - 1)), Trim(SubStr(line, p + 1)))
-            }
-        }
-
-        if (bodyFile != '' && FileExist(bodyFile)) {
-            if (bodyKind = 'binary') {
-                /* multipart 的包体是字节流：交给 ADODB 转成 SafeArray(VT_UI1)，
-                   WinHttp 收到这种变体就按二进制发，不经过任何字符集转换。
-                   走 FileRead(UTF-8) 的话，一个 PNG 会被拆成 U+FFFD 再编码，
-                   内容和体积全变，服务端只能收到坏文件。 */
-                st := ComObject('ADODB.Stream')
-                st.Type := 1                     ; adTypeBinary
-                st.Open()
-                try {
-                    st.LoadFromFile(bodyFile)
-                    reqBody := st.Read()
-                } finally {
-                    st.Close()
+        if (bindIp != '') {
+            ; 绑定源 IP 只有 libcurl 能做（WinHttp 无此接口）。
+            ; 结果契约和 WinHttp 分支完全一致：status / errMsg / body 或 dl。
+            cr := CurlFetch(method, url, timeout, hdrsFile, bodyFile, bindIp, outDir)
+            curlFile := cr.file
+            status := cr.status
+            errMsg := cr.err
+            if (errMsg = '') {
+                if (mode = 'download') {
+                    ; 只认 2xx：404/500 的响应体是错误页，存成文件只会污染目录
+                    if (status < 200 || status > 299)
+                        throw Error('下载失败：服务器返回 HTTP ' status '（未保存任何文件）')
+                    dl := WhSaveFromFile(curlFile, saveDir, saveName, onExists, backup, url, cr.cd)
+                    curlFile := ''
+                } else {
+                    body := FileRead(curlFile, 'UTF-8')
                 }
-                req.Send(reqBody)
-            } else {
-                reqBody := FileRead(bodyFile, 'UTF-8')
-                req.Send(reqBody)
             }
         } else {
-            req.Send()
-        }
+            req := ComObject('WinHttp.WinHttpRequest.5.1')
 
-        status := req.Status
+            ; 四个超时都按用户设置（毫秒）：解析 / 连接 / 发送 / 接收
+            ms := Max(timeout, 1) * 1000
+            try req.SetTimeouts(ms, ms, ms, ms)
 
-        if (mode = 'download') {
-            ; 只认 2xx：404/500 的响应体是错误页，存成文件只会污染目录
-            if (status < 200 || status > 299)
-                throw Error('下载失败：服务器返回 HTTP ' status '（未保存任何文件）')
-            dl := WhSaveToFile(req, saveDir, saveName, onExists, backup, url)
-        } else {
-            body := req.ResponseText
+            req.Open(method, url, false)
+
+            ; 先给一个默认 UA：GitHub 之类没有 UA 会直接 403；用户自己设了就以用户的为准
+            try req.SetRequestHeader('User-Agent', 'QuickLaunch/1.0 (AutoHotkey + WebView2)')
+
+            if (hdrsFile != '' && FileExist(hdrsFile)) {
+                Loop Read, hdrsFile {
+                    line := Trim(A_LoopReadLine)
+                    if (line = '' || SubStr(line, 1, 1) = ';')
+                        continue
+                    p := InStr(line, ':')
+                    if (p < 2)
+                        continue
+                    try req.SetRequestHeader(Trim(SubStr(line, 1, p - 1)), Trim(SubStr(line, p + 1)))
+                }
+            }
+
+            if (bodyFile != '' && FileExist(bodyFile)) {
+                if (bodyKind = 'binary') {
+                    /* multipart 的包体是字节流：交给 ADODB 转成 SafeArray(VT_UI1)，
+                       WinHttp 收到这种变体就按二进制发，不经过任何字符集转换。
+                       走 FileRead(UTF-8) 的话，一个 PNG 会被拆成 U+FFFD 再编码，
+                       内容和体积全变，服务端只能收到坏文件。 */
+                    st := ComObject('ADODB.Stream')
+                    st.Type := 1                     ; adTypeBinary
+                    st.Open()
+                    try {
+                        st.LoadFromFile(bodyFile)
+                        reqBody := st.Read()
+                    } finally {
+                        st.Close()
+                    }
+                    req.Send(reqBody)
+                } else {
+                    reqBody := FileRead(bodyFile, 'UTF-8')
+                    req.Send(reqBody)
+                }
+            } else {
+                req.Send()
+            }
+
+            status := req.Status
+
+            if (mode = 'download') {
+                ; 只认 2xx：404/500 的响应体是错误页，存成文件只会污染目录
+                if (status < 200 || status > 299)
+                    throw Error('下载失败：服务器返回 HTTP ' status '（未保存任何文件）')
+                dl := WhSaveToFile(req, saveDir, saveName, onExists, backup, url)
+            } else {
+                body := req.ResponseText
+            }
         }
     } catch as e {
         errMsg := CleanComError(e.Message)
@@ -4303,6 +4334,10 @@ WebhookMain(spec, opt := '') {
             }
         }
     }
+
+    ; curl 通道的响应临时文件（download 成功时已被移走，失败/跳过时在这里清掉）
+    if (curlFile != '')
+        try FileDelete(curlFile)
 
     elapsed := A_TickCount - t0
 
@@ -4355,10 +4390,302 @@ WebhookMain(spec, opt := '') {
     return 0
 }
 
-/* 把响应体写成文件。返回 {file, name, size, skipped, backup}
-   —— 文件很小（配置文件、图标、脚本），所以一次性进内存，不做分片/断点。 */
-WhSaveToFile(req, dir, given, onExists, doBackup, url) {
-    name := WhSaltName(given != '' ? given : WhPickName(req, url))
+; ============================================================================
+;  libcurl 通道（只在 [req] BindIp 非空时使用）
+;  ---------------------------------------------------------------------------
+;  WinHttp 没有绑定源 IP 的接口。这里直接 DllCall 官方 libcurl-x64.dll
+;  （lib\libcurl-x64.dll，curl 官方 Windows 64 位构建）。
+;
+;  · 只在 bindIp 非空时加载；BindIp 为空时一切照旧走 WinHttp，删掉 DLL 也能用其余功能。
+;  · 不继承 Windows 系统代理：libcurl 自己读环境变量 http_proxy / https_proxy /
+;    all_proxy / no_proxy（Windows 上变量名不区分大小写）。要代理就在启动环境里设。
+;  · 响应写进 outDir\resp.bin 再交给上层读/保存；回调里按字节原样落盘，不做字符集转换。
+;  · 返回值 {status, err, file, cd}：status=http 状态码；err=中文错误（空=成功）；
+;    cd=最后一个响应的 Content-Disposition 值（下载命名用）。
+;
+;  CURLOPT_* 数值取自 curl 8.24.0 的 curl.h（升级 DLL 时要按新头文件复核）。
+; ============================================================================
+
+CurlUtf8(s) {
+    b := Buffer(StrPut(s, 'UTF-8') + 1, 0)
+    StrPut(s, b, 'UTF-8')
+    return b
+}
+
+CurlSym(hMod, name) {
+    p := DllCall('GetProcAddress', 'ptr', hMod, 'astr', name, 'ptr')
+    if !p
+        throw Error('libcurl-x64.dll 缺少导出函数：' name '（文件可能损坏或版本不对）')
+    return p
+}
+
+CurlOptInt(pSetopt, eh, opt, val) {
+    r := DllCall(pSetopt, 'ptr', eh, 'int', opt, 'int', val, 'int')
+    if (r != 0)
+        throw Error('libcurl 选项设置失败（CURLOPT ' opt '，错误 ' r '）')
+}
+
+CurlOptInt64(pSetopt, eh, opt, val) {
+    r := DllCall(pSetopt, 'ptr', eh, 'int', opt, 'int64', val, 'int')
+    if (r != 0)
+        throw Error('libcurl 选项设置失败（CURLOPT ' opt '，错误 ' r '）')
+}
+
+CurlOptPtr(pSetopt, eh, opt, ptr) {
+    r := DllCall(pSetopt, 'ptr', eh, 'int', opt, 'ptr', ptr, 'int')
+    if (r != 0)
+        throw Error('libcurl 选项设置失败（CURLOPT ' opt '，错误 ' r '）')
+}
+
+CurlSlistAdd(pAppend, list, s) {
+    b := CurlUtf8(s)
+    p := DllCall(pAppend, 'ptr', list, 'ptr', b.Ptr, 'ptr')
+    if !p
+        throw Error('libcurl 请求头构造失败（内存不足）')
+    return p
+}
+
+CurlWriteCb(ptr, size, nmemb, userdata) {
+    global CURL_OUT_FILE
+    n := size * nmemb
+    if (n > 0 && IsObject(CURL_OUT_FILE)) {
+        buf := Buffer(n, 0)
+        DllCall('RtlMoveMemory', 'ptr', buf.Ptr, 'ptr', ptr, 'uptr', n)
+        CURL_OUT_FILE.RawWrite(buf, n)
+    }
+    return n
+}
+
+CurlHeaderCb(ptr, size, nmemb, userdata) {
+    global CURL_RESP_HEADERS
+    n := size * nmemb
+    if (n > 0) {
+        line := StrGet(ptr, n, 'UTF-8')
+        if RegExMatch(line, 'i)^HTTP/')
+            CURL_RESP_HEADERS := ''          ; 重定向/100 Continue 后只留最后一段响应头
+        CURL_RESP_HEADERS .= line
+    }
+    return n
+}
+
+CurlErrText(code, raw, bindIp, timeout) {
+    switch code {
+        case 5:  return '代理域名解析失败（curl 5）'
+        case 6:  return '域名解析失败：DNS 查不到这个主机（curl 6）'
+        case 7:  return '无法连接到服务器：端口不可达或被防火墙拦截（curl 7）'
+        case 28: return '连接超时：服务器没有在 ' timeout ' 秒内完成请求（curl 28）'
+        case 35: return 'TLS/SSL 握手失败：证书或加密套件不被接受（curl 35）'
+        case 45: return '绑定源 IP 失败：' bindIp ' 不是本机可用地址（curl 45）'
+        case 47: return '重定向次数过多（curl 47）'
+        case 52: return '服务器没有返回任何内容（curl 52）'
+        case 55: return '发送请求数据失败（curl 55）'
+        case 56: return '接收响应失败：连接被中途断开（curl 56）'
+        case 60: return '证书校验失败：目标站点的 HTTPS 证书不受信任（curl 60）'
+        case 97: return '代理连接失败（curl 97）'
+        default:
+            return '请求失败：' (raw = '' ? 'curl 错误 ' code : raw) '（curl ' code '）'
+    }
+}
+
+CurlFetch(method, url, timeout, hdrsFile, bodyFile, bindIp, outDir) {
+    global CURL_DLL, CURL_OUT_FILE, CURL_RESP_HEADERS
+
+    if !FileExist(CURL_DLL)
+        throw Error('缺少 libcurl 库：' CURL_DLL '（绑定源 IP 的条目需要它；不用绑定请删掉 bindIp 字段）')
+
+    hMod := 0
+    eh := 0
+    slist := 0
+    cbWrite := 0
+    cbHeader := 0
+    inited := false
+    CURL_OUT_FILE := 0
+    CURL_RESP_HEADERS := ''
+    pGlobalInit := 0, pGlobalCleanup := 0, pEasyInit := 0, pSetopt := 0
+    pPerform := 0, pGetinfo := 0, pStrerr := 0, pCleanup := 0
+    pSlistAppend := 0, pSlistFree := 0
+
+    outFile := outDir '\resp.bin'
+    try FileDelete(outFile)
+
+    try {
+        hMod := DllCall('LoadLibraryW', 'str', CURL_DLL, 'ptr')
+        if !hMod
+            throw Error('加载 libcurl-x64.dll 失败（错误码 ' A_LastError '）；请确认它是 64 位且文件完整')
+
+        pGlobalInit    := CurlSym(hMod, 'curl_global_init')
+        pGlobalCleanup := CurlSym(hMod, 'curl_global_cleanup')
+        pEasyInit      := CurlSym(hMod, 'curl_easy_init')
+        pSetopt        := CurlSym(hMod, 'curl_easy_setopt')
+        pPerform       := CurlSym(hMod, 'curl_easy_perform')
+        pGetinfo       := CurlSym(hMod, 'curl_easy_getinfo')
+        pStrerr        := CurlSym(hMod, 'curl_easy_strerror')
+        pCleanup       := CurlSym(hMod, 'curl_easy_cleanup')
+        pSlistAppend   := CurlSym(hMod, 'curl_slist_append')
+        pSlistFree     := CurlSym(hMod, 'curl_slist_free_all')
+
+        rc := DllCall(pGlobalInit, 'int', 3, 'int')      ; CURL_GLOBAL_ALL
+        if (rc != 0)
+            throw Error('libcurl 初始化失败（' rc '）')
+        inited := true
+        eh := DllCall(pEasyInit, 'ptr')
+        if !eh
+            throw Error('libcurl 创建会话失败')
+
+        ; ---- 请求头 ----
+        hasUA := false, hasCT := false, hasAccept := false, hasExpect := false
+        if (hdrsFile != '' && FileExist(hdrsFile)) {
+            Loop Read, hdrsFile {
+                line := Trim(A_LoopReadLine)
+                if (line = '' || SubStr(line, 1, 1) = ';')
+                    continue
+                p := InStr(line, ':')
+                if (p < 2)
+                    continue
+                hname := Trim(SubStr(line, 1, p - 1))
+                hval  := Trim(SubStr(line, p + 1))
+                if (hname = '')
+                    continue
+                low := StrLower(hname)
+                if (low = 'user-agent')
+                    hasUA := true
+                else if (low = 'content-type')
+                    hasCT := true
+                else if (low = 'accept')
+                    hasAccept := true
+                else if (low = 'expect')
+                    hasExpect := true
+                slist := CurlSlistAdd(pSlistAppend, slist, hname ': ' hval)
+            }
+        }
+        ; 和 WinHttp 分支对齐：默认 UA；libcurl 自动加的 Accept: */*、POST 的
+        ; x-www-form-urlencoded、Expect: 100-continue 用空值头压掉，避免线上行为漂移
+        if !hasUA
+            slist := CurlSlistAdd(pSlistAppend, slist, 'User-Agent: QuickLaunch/1.0 (AutoHotkey + WebView2)')
+        if !hasAccept
+            slist := CurlSlistAdd(pSlistAppend, slist, 'Accept:')
+        if !hasCT
+            slist := CurlSlistAdd(pSlistAppend, slist, 'Content-Type:')
+        if !hasExpect
+            slist := CurlSlistAdd(pSlistAppend, slist, 'Expect:')
+        CurlOptPtr(pSetopt, eh, 10023, slist)             ; CURLOPT_HTTPHEADER
+
+        ; ---- 请求体（按原始字节发；文本/二进制都走同一路） ----
+        bodyBuf := 0
+        bodyPtr := 0
+        bodySize := 0
+        if (bodyFile != '' && FileExist(bodyFile)) {
+            fh := FileOpen(bodyFile, 'r')
+            sz := fh.Length
+            if (sz > 0) {
+                bodyBuf := Buffer(sz, 0)
+                got := fh.RawRead(bodyBuf, sz)
+                if (got != sz) {
+                    fh.Close()
+                    throw Error('读取请求体失败：' bodyFile)
+                }
+                bodyPtr := bodyBuf.Ptr
+                bodySize := sz
+            }
+            fh.Close()
+        }
+
+        m := StrUpper(Trim(method))
+        if (m = '')
+            m := 'GET'
+
+        bUrl := CurlUtf8(url)
+        CurlOptPtr(pSetopt, eh, 10002, bUrl.Ptr)          ; CURLOPT_URL
+        CurlOptInt(pSetopt, eh, 52, 1)                    ; CURLOPT_FOLLOWLOCATION
+        CurlOptInt(pSetopt, eh, 68, 10)                   ; CURLOPT_MAXREDIRS
+        ms := Max(timeout, 1) * 1000
+        CurlOptInt(pSetopt, eh, 155, ms)                  ; CURLOPT_TIMEOUT_MS
+        CurlOptInt(pSetopt, eh, 156, ms)                  ; CURLOPT_CONNECTTIMEOUT_MS
+        CurlOptInt(pSetopt, eh, 99, 1)                    ; CURLOPT_NOSIGNAL
+
+        bIface := CurlUtf8(bindIp)
+        CurlOptPtr(pSetopt, eh, 10062, bIface.Ptr)        ; CURLOPT_INTERFACE
+
+        if (m = 'HEAD') {
+            CurlOptInt(pSetopt, eh, 44, 1)                ; CURLOPT_NOBODY
+        } else {
+            bMethod := ''
+            if (m = 'POST') {
+                CurlOptInt(pSetopt, eh, 47, 1)            ; CURLOPT_POST
+            } else if (m != 'GET') {
+                bMethod := CurlUtf8(m)
+                CurlOptPtr(pSetopt, eh, 10036, bMethod.Ptr)   ; CURLOPT_CUSTOMREQUEST
+            } else if (bodySize > 0) {
+                bMethod := CurlUtf8('GET')
+                CurlOptPtr(pSetopt, eh, 10036, bMethod.Ptr)
+            }
+
+            if (bodySize > 0) {
+                CurlOptPtr(pSetopt, eh, 10015, bodyPtr)       ; CURLOPT_POSTFIELDS
+                CurlOptInt64(pSetopt, eh, 30120, bodySize)    ; CURLOPT_POSTFIELDSIZE_LARGE
+            } else if (m = 'POST' || m = 'PUT' || m = 'PATCH') {
+                dummy := Buffer(1, 0)
+                CurlOptPtr(pSetopt, eh, 10015, dummy.Ptr)
+                CurlOptInt64(pSetopt, eh, 30120, 0)
+            }
+        }
+
+        ; ---- 响应回调 ----
+        CURL_OUT_FILE := FileOpen(outFile, 'w')
+        if !IsObject(CURL_OUT_FILE)
+            throw Error('无法创建响应临时文件：' outFile)
+        cbWrite := CallbackCreate(CurlWriteCb, 'F C', 4)
+        cbHeader := CallbackCreate(CurlHeaderCb, 'F C', 4)
+        CurlOptPtr(pSetopt, eh, 20011, cbWrite)           ; CURLOPT_WRITEFUNCTION
+        CurlOptPtr(pSetopt, eh, 10001, 0)                 ; CURLOPT_WRITEDATA
+        CurlOptPtr(pSetopt, eh, 20079, cbHeader)          ; CURLOPT_HEADERFUNCTION
+        CurlOptPtr(pSetopt, eh, 10029, 0)                 ; CURLOPT_HEADERDATA
+
+        code := DllCall(pPerform, 'ptr', eh, 'int')
+        status := 0
+        DllCall(pGetinfo, 'ptr', eh, 'int', 0x200002, 'int*', &status, 'int')   ; CURLINFO_RESPONSE_CODE
+
+        if IsObject(CURL_OUT_FILE) {
+            CURL_OUT_FILE.Close()
+            CURL_OUT_FILE := 0
+        }
+
+        errMsg := ''
+        if (code != 0) {
+            raw := StrGet(DllCall(pStrerr, 'int', code, 'ptr'), 'UTF-8')
+            errMsg := CurlErrText(code, raw, bindIp, timeout)
+        }
+
+        cd := ''
+        if (CURL_RESP_HEADERS != '' && RegExMatch(CURL_RESP_HEADERS, 'im)^Content-Disposition:\s*([^\r\n]*)$', &hm))
+            cd := Trim(hm[1])
+
+        return { status: status, err: errMsg, file: outFile, cd: cd }
+    } finally {
+        if IsObject(CURL_OUT_FILE) {
+            try CURL_OUT_FILE.Close()
+            CURL_OUT_FILE := 0
+        }
+        if (cbWrite)
+            try CallbackFree(cbWrite)
+        if (cbHeader)
+            try CallbackFree(cbHeader)
+        if (slist && pSlistFree)
+            try DllCall(pSlistFree, 'ptr', slist)
+        if (eh && pCleanup)
+            try DllCall(pCleanup, 'ptr', eh)
+        if (inited && pGlobalCleanup)
+            try DllCall(pGlobalCleanup)
+        if (hMod)
+            try DllCall('FreeLibrary', 'ptr', hMod)
+    }
+}
+
+/* 保存前的公共准备：文件名、目录、同名策略、备份。返回 {res, final, tmp, skip}。
+   WinHttp（内存里的 ResponseBody）和 libcurl（已落盘的临时文件）共用这一段，
+   两条通道的 onExists / backup / .part 语义才能保持一致。 */
+WhSavePrep(dir, given, cd, url, onExists, doBackup) {
+    name := WhSaltName(given != '' ? given : WhPickNameFromCd(cd, url))
     if (dir = '')
         dir := EnvGet('USERPROFILE') '\Downloads'
     try DirCreate(dir)                      ; 顺带创建多级目录
@@ -4372,7 +4699,7 @@ WhSaveToFile(req, dir, given, onExists, doBackup, url) {
         if (onExists != 'overwrite') {       ; 默认跳过：最保守的语义
             res.skipped := 1
             res.size := FileGetSize(final)
-            return res
+            return { res: res, final: final, tmp: '', skip: true }
         }
         if (doBackup) {
             bakPath := final '.bak'
@@ -4387,6 +4714,28 @@ WhSaveToFile(req, dir, given, onExists, doBackup, url) {
     ; 先写 .part 再改名：中途失败不会留下一个"看起来完整"的半截文件
     tmp := final '.part'
     try FileDelete(tmp)
+    return { res: res, final: final, tmp: tmp, skip: false }
+}
+
+WhSaveCommit(plan) {
+    try FileMove(plan.tmp, plan.final, 1)
+    catch {
+        try FileDelete(plan.tmp)
+        throw Error('保存失败：目标被占用或没有权限（' plan.final '）')
+    }
+    plan.res.size := FileGetSize(plan.final)
+    return plan.res
+}
+
+/* WinHttp 通道：响应体在 req.ResponseBody 里。返回 {file, name, size, skipped, backup}
+   —— 文件很小（配置文件、图标、脚本），所以一次性进内存，不做分片/断点。 */
+WhSaveToFile(req, dir, given, onExists, doBackup, url) {
+    cd := ''
+    try cd := req.GetResponseHeader('Content-Disposition')
+    cd := Trim(cd == '' ? '' : cd)
+    plan := WhSavePrep(dir, given, cd, url, onExists, doBackup)
+    if plan.skip
+        return plan.res
 
     st := ComObject('ADODB.Stream')          ; ADODB 是最省事的二进制写盘方式
     st.Type := 1                             ; adTypeBinary（1 = 二进制，默认是文本）
@@ -4395,28 +4744,40 @@ WhSaveToFile(req, dir, given, onExists, doBackup, url) {
         ; ResponseBody 是 SafeArray(VT_UI1)，ADODB 能直接吃。
         ; 千万别用 ResponseText：那会按字符集解码，图片/压缩包当场废掉
         st.Write(req.ResponseBody)
-        st.SaveToFile(tmp, 2)                ; 2 = adSaveCreateOverWrite
+        st.SaveToFile(plan.tmp, 2)           ; 2 = adSaveCreateOverWrite
         st.Close()
     } catch as e {
         try st.Close()
-        try FileDelete(tmp)
+        try FileDelete(plan.tmp)
         throw Error('写入文件失败：' CleanComError(e.Message))
     }
 
-    try FileMove(tmp, final, 1)
-    catch {
-        try FileDelete(tmp)
-        throw Error('保存失败：目标被占用或没有权限（' final '）')
-    }
+    return WhSaveCommit(plan)
+}
 
-    res.size := FileGetSize(final)
-    return res
+/* libcurl 通道：响应已经按字节写进 src 临时文件，这里只负责移进目标位置。 */
+WhSaveFromFile(src, dir, given, onExists, doBackup, url, cd := '') {
+    plan := WhSavePrep(dir, given, cd, url, onExists, doBackup)
+    if plan.skip {
+        try FileDelete(src)
+        return plan.res
+    }
+    try {
+        try FileMove(src, plan.tmp, 1)
+        catch {
+            try FileDelete(plan.tmp)
+            FileCopy(src, plan.tmp, 1)
+            try FileDelete(src)
+        }
+    } catch as e {
+        try FileDelete(plan.tmp)
+        throw Error('写入文件失败：' CleanComError(e.Message))
+    }
+    return WhSaveCommit(plan)
 }
 
 /* 文件名优先级：Content-Disposition > URL 最后一段（curl -O 的行为） */
-WhPickName(req, url) {
-    cd := ''
-    try cd := req.GetResponseHeader('Content-Disposition')
+WhPickNameFromCd(cd, url) {
     cd := Trim(cd == '' ? '' : cd)
 
     if (cd != '') {

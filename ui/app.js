@@ -939,6 +939,9 @@
       body: it.body,
       timeout: Number(it.timeout) > 0 ? Math.min(Number(it.timeout), 120) : 15,
       jsonPath: it.jsonPath || it.jsonpath || '',
+      /* 绑定源 IP：空 = 走 WinHttp（缺省，删掉 DLL 也能用）；填了 = 走 libcurl 通道。
+         只接受 IP 字面量（Windows 上的 libcurl 不支持网卡名），非法值的报错由 AHK 给。 */
+      bindIp: String(it.bindIp ?? it.bindip ?? '').trim(),
       /* multipart 文件上传（等价 curl -F）。有它就整个走 multipart，body 不参与。
          这里的 path 也会过一遍模板替换，所以 "path": "{{file}}" 能配合 params 用。 */
       multipart: mp,
@@ -2331,6 +2334,7 @@
       headers: headerLines(item),
       body: buildBody(item),
       timeout: item.timeout,
+      bindIp: item.bindIp || '',
       quiet: quiet ? 1 : 0,
       mpFiles: mp.files,
       mpFields: mp.fields
@@ -2819,7 +2823,8 @@
       timeout: item.timeout,
       onExists: item.onExists,
       backup: item.backup ? 1 : 0,
-      reload: item.reload ? 1 : 0
+      reload: item.reload ? 1 : 0,
+      bindIp: item.bindIp || ''
     });
   }
 

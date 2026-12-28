@@ -38,10 +38,12 @@ function build() {
   src = src.replace(/global INST_KEY\s*:=.*/, "global INST_KEY   := 'dl-run'");
   src = src.replace(/global DATA_DIR\s*:=.*/, "global DATA_DIR   := '" + DATA_DIR.replace(/\\/g, '\\\\') + "'");
 
-  /* 别真的把仓库里的 config.json 换掉：测试用的 CFG_PATH 在 %TEMP% 下 */
-  const anchor = 'RegisterHotkey(settings.hotkey)';
+  /* 不建 WebView2：在 BuildUi 前直接同步跑探针，跑完 ExitProcess。
+     探针只测 StartDownload / DoPullConfig 的核心链路，不需要界面；
+     也避免没桌面/远程会话里 WebView2 GPU 进程崩溃弹出模态框。 */
+  const anchor = 'BuildUi(settings)';
   if (!src.includes(anchor)) throw new Error('找不到注入点：' + anchor);
-  src = src.replace(anchor, anchor + '\n\nSetTimer(DL_Probe, -600)');
+  src = src.replace(anchor, 'DL_Probe()\n' + anchor);
 
   const probe = fs.readFileSync(path.join(__dirname, 'dl-probe.ahk'), 'utf8');
   fs.writeFileSync(GEN, src + '\n' + probe, 'utf8');
@@ -64,6 +66,14 @@ function serve() {
     }
     if (url === '/file2.bin') {
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': PAYLOAD2.length });
+      return res.end(PAYLOAD2);
+    }
+    if (url === '/curl.bin') {
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Content-Length': PAYLOAD2.length,
+        'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent('绑定文件.bin')
+      });
       return res.end(PAYLOAD2);
     }
     if (url === '/config.json') {
@@ -142,6 +152,11 @@ async function main() {
     fs.readFileSync(path.join(OUT, 'config.local.json'), 'utf8').includes('"remote":1')]);
   checks.push(['T11 自定义请求头生效', eq(read('token.bin'), PAYLOAD2)]);
   checks.push(['T12 缺请求头时 403 不落盘', !has('token2.bin')]);
+  checks.push(['T13 bindIp 下载：字节一致 + Content-Disposition 文件名',
+    eq(read('绑定文件.bin'), PAYLOAD2)]);
+  checks.push(['T13 bindIp 下载：日志状态 200', /T13 bindIp 下载\s+-> status=200\b/.test(log)]);
+  checks.push(['T14 非法 bindIp：不落盘', !has('badip.bin')]);
+  checks.push(['T14 非法 bindIp：报绑定失败', /T14 bindIp 非法\s+-> .*err=绑定源 IP 失败/.test(log)]);
 
   let bad = 0;
   checks.forEach(([name, ok]) => {

@@ -40,6 +40,18 @@ const server = http.createServer((req, res) => {
     res.end(JSON.stringify({ error: 'nope' }));
     return;
   }
+  if (req.url === '/echo') {
+    const chunks = [];
+    req.on('data', d => chunks.push(d));
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        method: req.method, path: req.url, headers: req.headers,
+        body: Buffer.concat(chunks).toString('utf8')
+      }));
+    });
+    return;
+  }
   res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify({ ok: true, path: req.url, 中文: '值', list: [1, 2, 3] }));
 });
@@ -70,6 +82,9 @@ function writeSpec(name, o) {
   if (o.method !== null) lines.push('Method=' + (o.method || 'GET'));
   if (o.url !== null) lines.push('Url=' + (o.url || ''));
   if (o.timeout) lines.push('Timeout=' + o.timeout);
+  if (o.bindIp) lines.push('BindIp=' + o.bindIp);
+  if (o.headersFile) lines.push('HeadersFile=' + o.headersFile);
+  if (o.bodyFile) lines.push('BodyFile=' + o.bodyFile);
   if (outDir !== null) lines.push('OutDir=' + outDir);
   const spec = path.join(dir, 'spec.ini');
   fs.writeFileSync(spec, lines.join('\r\n') + '\r\n', 'utf8');
@@ -177,6 +192,51 @@ const readIni = p => {
   ok('download：有 file 字段', !!j && /one\.json$/.test(j.file || ''), j && j.file);
   ok('download：文件真的写出来了', fs.existsSync(path.join(s5.dir, 'dl', 'one.json')));
   ok('download：没有 body 字段（正文进了文件）', !!j && j.body === undefined, r.out.slice(0, 160));
+
+  console.log('— 绑定源 IP（libcurl 通道）');
+  const s6 = writeSpec('bindip', { url: URL_OK, bindIp: '127.0.0.1', timeout: 10 });
+  r = await run(['--webhook', s6.spec, '--json']);
+  j = null;
+  try { j = JSON.parse(r.out); } catch (e) {}
+  eq('bindIp=127.0.0.1：请求成功', j && j.status, 200);
+  ok('bindIp：ok=true', !!j && j.ok === true, r.out);
+  ok('bindIp：响应正文正常', !!j && /"ok":true/.test(j.body || ''), j && j.body);
+
+  const hf = path.join(BASE, 'curl-h.txt');
+  const bf = path.join(BASE, 'curl-b.txt');
+  fs.writeFileSync(hf, 'X-Curl-Test: yes\r\n', 'utf8');
+  fs.writeFileSync(bf, '{"msg":"世界"}', 'utf8');
+  const s7 = writeSpec('bindip-post', { url: 'http://127.0.0.1:' + port + '/echo', method: 'POST',
+    bindIp: '127.0.0.1', timeout: 10, headersFile: hf, bodyFile: bf });
+  r = await run(['--webhook', s7.spec, '--json']);
+  j = null;
+  try { j = JSON.parse(r.out); } catch (e) {}
+  let echo = null;
+  try { echo = JSON.parse((j && j.body) || ''); } catch (e) {}
+  eq('bindIp POST：状态 200', j && j.status, 200);
+  ok('bindIp POST：方法/请求头/UTF-8 正文都到位',
+    !!echo && echo.method === 'POST' && echo.headers['x-curl-test'] === 'yes'
+    && echo.body === '{"msg":"世界"}', JSON.stringify(echo));
+  ok('bindIp POST：自带默认 UA', !!echo && /QuickLaunch\//.test(echo.headers['user-agent'] || ''), echo && echo.headers['user-agent']);
+
+  const s8 = writeSpec('bindip-bad', { url: URL_OK, bindIp: '10.250.250.250', timeout: 10 });
+  r = await run(['--webhook', s8.spec, '--json']);
+  j = null;
+  try { j = JSON.parse(r.out); } catch (e) {}
+  ok('非法 bindIp：ok=false 且状态码为 0', !!j && j.ok === false && j.status === 0, r.out);
+  ok('非法 bindIp：错误说清是绑定失败并带上 IP',
+    !!j && /绑定源 IP 失败/.test(j.error || '') && /10\.250\.250\.250/.test(j.error || ''), j && j.error);
+
+  const s9 = writeSpec('bindip-dl', { url: URL_OK, mode: 'download', bindIp: '127.0.0.1', timeout: 10 });
+  fs.writeFileSync(path.join(s9.dir, 'spec.ini'),
+    fs.readFileSync(path.join(s9.dir, 'spec.ini'), 'utf8')
+    + '[dl]\r\nSaveDir=' + path.join(s9.dir, 'dl') + '\r\nSaveName=bound.json\r\n', 'utf8');
+  r = await run(['--webhook', s9.spec, '--json']);
+  j = null;
+  try { j = JSON.parse(r.out); } catch (e) {}
+  ok('bindIp download：文件落盘', !!j && fs.existsSync(path.join(s9.dir, 'dl', 'bound.json')), r.out.slice(0, 200));
+  ok('bindIp download：内容正确', fs.existsSync(path.join(s9.dir, 'dl', 'bound.json'))
+    && /"ok":true/.test(fs.readFileSync(path.join(s9.dir, 'dl', 'bound.json'), 'utf8')));
 
   server.close();
   console.log('\n' + (USE_EXE ? '编译版' : '脚本版') + '：通过 ' + pass + ' 项，失败 ' + fail + ' 项');

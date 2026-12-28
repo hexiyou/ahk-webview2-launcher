@@ -164,6 +164,20 @@ DL_Probe() {
     ok := DLDone('t12')
     DLW('T12 缺请求头 403    -> ' (ok ? DLMeta('t12') : '超时'))
 
+    ; ---------- 13. 绑定源 IP（libcurl 通道）：二进制 + Content-Disposition 文件名 ----------
+    DLSave(out, '绑定文件.bin')
+    StartDownload({id: 't13', url: base '/curl.bin', saveDir: out, name: '', timeout: 10
+        , onExists: 'overwrite', backup: false, reload: false, purpose: '', bindIp: '127.0.0.1'})
+    ok := DLDone('t13')
+    DLW('T13 bindIp 下载     -> ' (ok ? DLMeta('t13') : '超时'))
+
+    ; ---------- 14. 非法 bindIp：必须失败且不落盘 ----------
+    DLSave(out, 'badip.bin')
+    StartDownload({id: 't14', url: base '/plain.bin', saveDir: out, name: 'badip.bin', timeout: 10
+        , onExists: 'overwrite', backup: false, reload: false, purpose: '', bindIp: '10.250.250.250'})
+    ok := DLDone('t14')
+    DLW('T14 bindIp 非法     -> ' (ok ? DLMeta('t14') : '超时'))
+
     ; 收尾：给还没跑完的 job 一点时间，避免和子进程收尾撞在一起
     Sleep(600)
     DLW('DONE')

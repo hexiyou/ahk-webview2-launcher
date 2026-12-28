@@ -52,24 +52,27 @@ eq('backup 默认 true（覆盖前先留 .bak）', d1.backup, true);
 eq('reload 默认 false', d1.reload, false);
 eq('fileName 默认空（用远端文件名）', d1.fileName, '');
 eq('savePath 默认空（用系统下载目录）', d1.savePath, '');
+eq('bindIp 默认空（走 WinHttp，不需要 libcurl）', d1.bindIp, '');
 eq('类型标签是「下载」', T.kindLabel(d1), '下载');
 
 const d2 = T.normalizeItem({
   id: 'dl2', name: '下载2', type: 'download', target: 'https://x/y.txt',
   savePath: 'D:\\dl', fileName: '  a.zip  ', onExists: 'OverWrite',
-  backup: false, reload: true
+  backup: false, reload: true, bindIp: ' 192.168.1.3 '
 }, 1);
 eq('onExists 大小写不敏感', d2.onExists, 'overwrite');
 eq('fileName 去掉首尾空格', d2.fileName, 'a.zip');
 eq('backup:false 生效', d2.backup, false);
 eq('reload:true 生效', d2.reload, true);
+eq('bindIp 去掉首尾空格', d2.bindIp, '192.168.1.3');
 
 const d3 = T.normalizeItem({
   id: 'dl3', name: '下载3', type: 'download', target: 'https://x/y.txt',
-  savepath: '%TEMP%', filename: 'b.txt'
+  savepath: '%TEMP%', filename: 'b.txt', bindip: ' 10.0.0.5 '
 }, 2);
 eq('小写别名 savepath 也认', d3.savePath, '%TEMP%');
 eq('小写别名 filename 也认', d3.fileName, 'b.txt');
+eq('小写别名 bindip 也认', d3.bindIp, '10.0.0.5');
 
 console.log('— 运行时参数');
 eq('没有 params 就不吃参数（避免半截输入被吞）', T.takesArgs(d1), false);
