@@ -74,6 +74,52 @@ eq('小写别名 savepath 也认', d3.savePath, '%TEMP%');
 eq('小写别名 filename 也认', d3.fileName, 'b.txt');
 eq('小写别名 bindip 也认', d3.bindIp, '10.0.0.5');
 
+console.log('— 域名解析指向 resolve');
+eq('不写 resolve：空数组、无错误', [d1.resolve, d1.resolveErr], [[], '']);
+eq('对象写法 + https 补 443',
+  T.parseResolve({ 'API.Example.com': '127.0.0.1' }, 'https://api.example.com/x').list,
+  ['api.example.com:443:127.0.0.1']);
+eq('对象写法可带端口（http 目标也不套 80）',
+  T.parseResolve({ 'api.example.com:8443': '10.0.0.5' }, 'http://api.example.com/x').list,
+  ['api.example.com:8443:10.0.0.5']);
+eq('http 目标省略端口补 80',
+  T.parseResolve({ 'a.test': '127.0.0.1' }, 'http://a.test/x').list,
+  ['a.test:80:127.0.0.1']);
+eq('数组写法（curl --resolve 风格）',
+  T.parseResolve(['a.test:443:127.0.0.1', 'b.test:8080:10.0.0.2'], 'https://a.test').list,
+  ['a.test:443:127.0.0.1', 'b.test:8080:10.0.0.2']);
+eq('单条字符串也认',
+  T.parseResolve('a.test:443:127.0.0.1', 'https://a.test').list, ['a.test:443:127.0.0.1']);
+eq('IPv6 地址统一补方括号',
+  T.parseResolve({ 'a.test': '::1' }, 'https://a.test').list, ['a.test:443:[::1]']);
+eq('数组里的 [::1] 保持方括号',
+  T.parseResolve(['a.test:443:[::1]'], 'https://a.test').list, ['a.test:443:[::1]']);
+eq('重复同一条只留一份',
+  T.parseResolve(['a.test:443:127.0.0.1', 'a.test:443:127.0.0.1'], 'https://a.test').list,
+  ['a.test:443:127.0.0.1']);
+eq('地址不是 IP → 明确报错',
+  /地址不是 IPv4 \/ IPv6 字面量/.test(T.parseResolve({ 'a.test': 'localhost' }, 'https://a.test').err), true);
+eq('端口越界 → 明确报错',
+  /端口不合法/.test(T.parseResolve(['a.test:70000:127.0.0.1'], 'https://a.test').err), true);
+eq('格式缺一段 → 明确报错',
+  /应为 host:port:地址/.test(T.parseResolve(['a.test:127.0.0.1'], 'https://a.test').err), true);
+eq('target 不是 http(s) 且没写端口 → 报补不出端口',
+  /补不出默认端口/.test(T.parseResolve({ 'a.test': '127.0.0.1' }, 'ftp://a.test').err), true);
+eq('同一 host:port 写两个不同地址 → 报错',
+  /写了多个地址/.test(T.parseResolve(['a.test:443:127.0.0.1', 'a.test:443:127.0.0.2'], 'https://a.test').err), true);
+const dr = T.normalizeItem({
+  id: 'dl-r', name: '解析', type: 'download', target: 'https://a.test/x',
+  resolve: { 'a.test': '127.0.0.1' }
+}, 5);
+eq('normalizeItem 把 resolve 归一并保留', dr.resolve, ['a.test:443:127.0.0.1']);
+eq('合法 resolve 不产生错误', [dr.resolveErr, T.templateIssues(dr).err.length], ['', 0]);
+const drbad = T.normalizeItem({
+  id: 'dl-rb', name: '解析坏', type: 'download', target: 'https://a.test/x',
+  resolve: { 'a.test': 'not-ip' }
+}, 6);
+eq('坏 resolve 并进 templateIssues 的 err（执行前拦下）',
+  T.templateIssues(drbad).err.join('').indexOf('地址不是 IPv4') >= 0, true);
+
 console.log('— 运行时参数');
 eq('没有 params 就不吃参数（避免半截输入被吞）', T.takesArgs(d1), false);
 const dp = T.normalizeItem({

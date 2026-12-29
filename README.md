@@ -65,7 +65,7 @@ AHK 靠 `DllCall` + 手写 COM vtable 索引就能完成全部调用，没有任
 | 参数态 `→` 补历史 | ✅ 先跑一次 `8.8.8.8`，再输入 `8.8` 按 `→` → `8.8.8.8` |
 | 使用频率落盘 | ✅ `usage.json` 出现 `{"http-geo":{"n":1,...}}`，空查询时该条目排到第一 |
 | UNC 共享上的 exe / bat / 图标 / 参数 | ✅ 真去 `\\localhost\…` 跑（`node tools/unc-check.js`），见「局域网共享」一节 |
-| 下载二进制文件 | ✅ 本地起 HTTP 服务，286 字节二进制**逐字节一致**（含全部 256 种字节值 + 中文）；`skip`/`overwrite`/`.bak`/404 全按预期（`node tools/dl-check.js` 14 项） |
+| 下载二进制文件 | ✅ 本地起 HTTP 服务，286 字节二进制**逐字节一致**（含全部 256 种字节值 + 中文）；`skip`/`overwrite`/`.bak`/404 全按预期（`node tools/dl-check.js` 22 项） |
 | 拉取在线配置 | ✅ 拉到正常 JSON 会替换并留 `.bak`；拉到 HTML 错误页会拒绝覆盖（同一脚本 T8/T9） |
 | 点击条目 → 真的启动程序 | ✅ 通过 `cmd /c echo ok>…` 生成了目标文件 |
 | 全局热键 `Ctrl+Alt+Space` 显隐 | ✅ 用 `keybd_event` 模拟真实按键，窗口 visible 1→0→1 |
@@ -123,6 +123,7 @@ wv2-launcher/
 │                        （HTTP 执行器也在里面：`--webhook <spec>` 分支，见「四、webhook 类型」）
 ├─ ql.cmd                命令行入口（ql run …），投递给已运行的实例，不自己起窗口
 ├─ launcher.ini          AHK 侧设置：热键/尺寸/圆角/行为
+├─ .gitattributes        行尾统一：文本 LF、`.bat`/`.cmd` CRLF、DLL/EXE/图片按二进制处理
 ├─ config.json           数据源：应用条目 + 分组 + 定时任务（前端读取解析）
 ├─ usage.json            使用记录：次数 / 上次时间 / 参数历史（首次启动自动生成）
 ├─ machine.ini           本机设备指纹：机器码缓存 + 本机盐（首次启动自动生成，换硬件后 --machine-refresh）
@@ -147,7 +148,7 @@ wv2-launcher/
 │  ├─ args.test.js       参数/查询语义用例（39 条）
 │  ├─ search.test.js     拼音/打分/频率/补全用例（58 条）
 │  ├─ unc.test.js        UNC 路径用例（45 条）
-│  ├─ download.test.js   download 类型用例（33 条，含 bindIp 归一化）
+│  ├─ download.test.js   download 类型用例（50 条，含 bindIp / resolve 归一化）
 │  ├─ cli.test.js        命令行条目解析（id/名称/打分/歧义/--first，27 条）
 │  ├─ sched.test.js      定时任务配置解析（at/every/days、runOnStart、非法条目，62 条）
 │  ├─ enabled.test.js    条目停用归一化（enabled 缺省/false/写错，13 条）
@@ -167,7 +168,7 @@ wv2-launcher/
 │  ├─ e2e.js             端到端冒烟：真窗口 + 真桥接跑一遍，跑完自己退出
 │  ├─ unc-check.js       UNC 专项实测：真去跑共享上的 exe/bat，读一遍 _unc.log
 │  ├─ unc-probe.ahk      上面那个脚本注入到 launcher.ahk 副本里的检查项
-│  ├─ dl-check.js        下载专项实测：本地起 HTTP 服务，验证字节一致性/跳过/覆盖/备份/bindIp（18 项）
+│  ├─ dl-check.js        下载专项实测：本地起 HTTP 服务，验证字节一致性/跳过/覆盖/备份/bindIp/resolve（22 项）
 │  ├─ dl-probe.ahk       上面那个脚本注入到 launcher.ahk 副本里的检查项
 │  ├─ cli-check.js       命令行专项实测：真进程跑退出码/stdout/单实例/窗口可见性/停用与隐藏条目/模板（66 项）
 │  ├─ out-check.js       控制台输出实测：AllocConsole 造真控制台，写进去再读回来比对
@@ -175,7 +176,7 @@ wv2-launcher/
 │  ├─ sched-check.js     定时调度实测：真等一个 at 时刻和一次 every，含 runOnStart 与 hidden 条目（29 项）
 │  ├─ hdr-check.js       请求头动态值：抽出 AHK 函数单跑，用 crypto 对照摘要/HMAC/Base64/文件（87 项）
 │  ├─ hdr-e2e.js         请求头动态值端到端：本地回显服务看真实收到的头（加 --exe 测编译版）
-│  ├─ wh-cli-check.js    --webhook 的 --json/--body：真跑子进程，验输出与退出码（47 项，含 bindIp，加 --exe 测编译版）
+│  ├─ wh-cli-check.js    --webhook 的 --json/--body：真跑子进程，验输出与退出码（56 项，含 bindIp / resolve，加 --exe 测编译版）
 │  ├─ jsonui-check.js    JSON 树真机渲染：注入 JS 点折叠/搜索/量缩进，并验证 hidden 条目不上界面（45 项）
 │  ├─ jsonfile-check.js  jsonfile 真机全链路：真读盘、真渲染、点刷新时改文件看内容跟不跟（67 项）
 │  ├─ mp-e2e.js          multipart 与模板读文件端到端：本地回显服务逐字节比对包体和文件（36 项）
@@ -195,7 +196,7 @@ wv2-launcher/
 > node tests/args.test.js      # 39 条
 > node tests/search.test.js    # 58 条
 > node tests/unc.test.js       # 45 条
-> node tests/download.test.js  # 33 条
+> node tests/download.test.js  # 50 条
 > node tests/cli.test.js       # 27 条（命令行解析/匹配/歧义）
 > node tests/sched.test.js     # 62 条（定时任务配置解析，含 runOnStart）
 > node tests/enabled.test.js   # 13 条（条目 enabled 归一化）
@@ -211,7 +212,7 @@ wv2-launcher/
 > node tests/finger.test.js    # 43 条（设备指纹：Edge 升级不变 / 什么变了必须变 / 缺信号兜底 / 接模板）
 > node tools/e2e.js            # 会弹一个真窗口跑 22 步，跑完自动关
 > node tools/unc-check.js      # 需要本机有可访问的 SMB 共享（脚本里写死 \\localhost\Users\…）
-> node tools/dl-check.js       # 自己起一个临时 HTTP 服务，不联网、不碰仓库里的文件（18 项）
+> node tools/dl-check.js       # 自己起一个临时 HTTP 服务，不联网、不碰仓库里的文件（22 项）
 > node tools/cli-check.js      # 真进程跑一遍 ql：退出码/stdout/单实例/窗口可见性/停用与隐藏条目/模板（66 项）
 > node tools/out-check.js      # 造一个真控制台验证输出（管道测不出控制台的坑，见踩坑 43）
 > node tools/sched-check.js    # 真等一次定时触发，约 1 分钟（配了 schedules 才会写 sched.log；含 hidden 条目）
@@ -219,7 +220,7 @@ wv2-launcher/
 > node tools/cfg-e2e.js        # {{@config}} 端到端：对象体 / 字符串体 / b64 头 / 与参数混用 / 拼错拦截（18 项）
 > node tools/hdr-check.js      # 请求头动态值：时间戳/随机/环境变量/md5~sha512/Base64/HMAC/文件与 crypto 对照（87 项）
 > node tools/hdr-e2e.js        # 真发一次请求，看服务端收到的签名头（加 --exe 测编译版）
-> node tools/wh-cli-check.js   # --webhook --json/--body/bindIp：真进程跑一遍，验输出与退出码（47 项，加 --exe 测编译版）
+> node tools/wh-cli-check.js   # --webhook --json/--body/bindIp/resolve：真进程跑一遍，验输出与退出码（56 项，加 --exe 测编译版）
 > node tools/jsonui-check.js   # 真 WebView2 里点折叠/搜索/量缩进（加 --shot 停住方便截图）
 > node tools/jsonfile-check.js # jsonfile 全链路：真读盘/树渲染/YAML+TOML/展开折叠/错误文案/刷新真的重读（67 项）
 > node tools/mp-e2e.js         # multipart + {{#file}} 端到端：真发请求，服务端逐字节比对（36 项）
@@ -694,8 +695,9 @@ brands 一起换，指纹必须一模一样；反过来，改分辨率 / 核数 
 
 请求缺省由 AHK 侧用 `WinHttp.WinHttpRequest.5.1` 发出（不是页面 `fetch` —— `file://` 页面直连外部 API 会被 CORS 拦），
 在**独立子进程**里执行，所以请求期间窗口照样能拖、能按 Esc。
-条目上写了 `bindIp`（绑定源 IP，WinHttp 做不到）时，**这一条**改由同一个子进程用 libcurl 通道发出（见下方「绑定源 IP」），
-其余条目照旧走 WinHttp —— 不写 `bindIp` 就完全不依赖 `libcurl-x64.dll`。
+条目上写了 `bindIp`（绑定源 IP）或 `resolve`（域名解析指向，等价 `curl --resolve`）时 —— 这两件事 WinHttp 都做不到 ——
+**这一条**改由同一个子进程用 libcurl 通道发出（见下方「绑定源 IP」与「域名解析指向」），
+其余条目照旧走 WinHttp；两个字段都不写就完全不依赖 `libcurl-x64.dll`。
 
 那个子进程就是主程序自己，带一个内部参数 `--webhook <spec.ini>` 启动：
 脚本版是 `AutoHotkey64.exe launcher.ahk --webhook …`，编译版是 `QuickLaunch.exe --webhook …`。
@@ -711,6 +713,7 @@ brands 一起换，指纹必须一模一样；反过来，改分辨率 / 核数 
 | `multipart` | — | 上传本地文件（等价 `curl -F`），见下方「[上传本地文件](#上传本地文件multipart)」。有它就整个走 multipart，`body` 不参与 |
 | `timeout` | `15` | 秒，上限 120 |
 | `bindIp` | — | 绑定源 IP（类似 `curl --interface`）。留空/不写：走 WinHttp；写了：这条请求改走 libcurl 通道，见下方「绑定源 IP」 |
+| `resolve` | — | 域名解析指向（类似 `curl --resolve`）：把目标主机名固定解析到指定 IP，Host 头 / TLS 证书仍按原主机名。留空走 WinHttp，写了切 libcurl 通道，见下方「域名解析指向」 |
 | `jsonPath` | — | 从响应 JSON 里取值，如 `data.items[0].name`；取到就只显示这个值，按钮可切回「完整响应」 |
 | `group` | — | 归到哪个分组 |
 | `params` | — | 模板变量声明；有了它这个条目才能带运行时参数 |
@@ -719,7 +722,7 @@ brands 一起换，指纹必须一模一样；反过来，改分辨率 / 核数 
 
 #### 绑定源 IP（`bindIp`）与 libcurl 通道
 
-`WinHttpRequest` 没有绑定源地址/网卡的接口（选项表里都没有），所以 `bindIp` 非空的请求改走
+`WinHttpRequest` 没有绑定源地址/网卡的接口（选项表里都没有），所以 `bindIp` 或 `resolve` 非空的请求改走
 **官方 libcurl DLL**（`lib\libcurl-x64.dll`，8.24.0 x64），用 AHK 的 `DllCall` 直接调用，
 **不派生 `curl.exe` 子进程**（不会多一个可能被安全软件拦的进程）。`webhook` 和 `download` 都支持。
 
@@ -730,7 +733,7 @@ brands 一起换，指纹必须一模一样；反过来，改分辨率 / 核数 
 | 不是本机地址 / 写错 | 不发出去，报 `绑定源 IP 失败：192.168.1.3 不是本机可用地址（curl 45）` |
 
 - Windows 上的 libcurl **只认 IP 字面量**（IPv4 / IPv6 都行），不认 `eth0` 这类网卡名；
-- 只影响写了 `bindIp` 的那一条，其它 webhook/download 条目照旧 WinHttp；把 DLL 删掉只让带 `bindIp` 的条目报
+- 只影响写了 `bindIp` / `resolve` 的那一条，其它 webhook/download 条目照旧 WinHttp；把 DLL 删掉只让这些条目报
   「缺少 libcurl 库」，其余功能不受影响；
 - 两条通道对外行为对齐：同一个默认 UA、同样的请求头/请求体、超时、最多 10 次重定向、
   信任 Windows 系统证书库、`download` 只认 2xx 且 `Content-Disposition` 文件名同样生效；
@@ -742,6 +745,32 @@ brands 一起换，指纹必须一模一样；反过来，改分辨率 / 核数 
 - DLL 来源与许可：curl 官方 Windows 包（curl.se/windows，8.24.0_5 win64-mingw）里的 `bin/libcurl-x64.dll`，
   许可文本放在 `lib/curl-licenses/`（libcurl 本体 + brotli/libpsl/LibreSSL/libssh2/nghttp2/nghttp3/ngtcp2/zlib-ng/zstd）。
   只提供 x64 版；升级 DLL 时代码里的 `CURLOPT_*` 数值要按新 `curl.h` 复核（`launcher.ahk` 注释里标了）；
+
+#### 域名解析指向（`resolve`，等价 `curl --resolve`）
+
+把某个主机名（+端口）固定解析到指定 IP，但请求的 `Host` 头、HTTPS 的 SNI 与证书校验仍按**原主机名**走 ——
+和 `curl --resolve host:port:ip` 一个效果。常用于：域名还没解析就测新服务器、把线上域名临时指到测试机、
+内网域名没有 DNS 记录。**只对写了 `resolve` 的这条请求生效**，不碰系统 hosts，也不改其它条目。
+
+三种写法都认（归一成 `host:port:地址`）：
+
+| 写法 | 例子 |
+|---|---|
+| 对象（最简，端口按 `target` 协议补 80 / 443） | `"resolve": { "api.example.com": "192.168.1.50" }` |
+| 对象带端口 | `"resolve": { "api.example.com:8443": "10.0.0.5" }` |
+| 数组（curl 风格，可多条） | `"resolve": ["api.example.com:443:192.168.1.50", "login.example.com:443:192.168.1.51"]` |
+| 单条字符串 | `"resolve": "api.example.com:443:192.168.1.50"` |
+
+- 地址只接受 **IPv4 / IPv6 字面量**（IPv6 写 `::1` 或 `[::1]`，内部统一补方括号）；`localhost` 这类主机名不行；
+- 端口省略时按 `target` 的协议补（https→443，http→80）；`target` 不是 http(s) 又没写端口会报错；
+- **必须有一条匹配目标主机的 `host:port`**：libcurl 对匹配不上的条目是静默忽略的，这里直接拦下报
+  `resolve 里没有匹配目标主机的条目：host:port（需要写成 host:port:地址）`，免得以为绑了映射其实还在走 DNS；
+  多写的其它条目会保留（可以给重定向后的主机用）；
+- 写错 IP / 端口 / 格式在载入配置时就被拦下（`resolve 条目不对：…`），不会发出去；
+- `resolve` 与 `bindIp` 可同时写（同一个请求里即 `CURLOPT_RESOLVE` + `CURLOPT_INTERFACE`）；
+- 走 libcurl 通道的代理 / 超时 / DLL 规则与 `bindIp` 相同：**不继承系统代理**，只认 `http_proxy` 等环境变量。
+  注意环境里设了代理时，映射到内网的域名也可能被代理接管（除非配 `no_proxy`）——本地调试先清代理变量，
+  或把目标加进 `no_proxy`。
 
 #### 模板变量
 
@@ -1217,7 +1246,7 @@ ql --webhook C:\path\spec.ini --body | jq .data.items[0]
 
 ### download 类型（下载小文件）
 
-和 `webhook` 共用同一套联网代码（`--webhook` 子进程；缺省 `WinHttp`，写了 `bindIp` 时切 libcurl 通道，见上方「绑定源 IP」），区别只有一处：
+和 `webhook` 共用同一套联网代码（`--webhook` 子进程；缺省 `WinHttp`，写了 `bindIp` 或 `resolve` 时切 libcurl 通道，见上方「绑定源 IP」「域名解析指向」），区别只有一处：
 响应体**按二进制**写进文件，而不是当文本塞进结果面板。
 所以它同样不阻塞界面，超时、错误码翻译、请求头这一套行为全都一样。
 
@@ -1231,6 +1260,7 @@ ql --webhook C:\path\spec.ini --body | jq .data.items[0]
 | `fileName` | 远端文件名 | 省略时自动取：`Content-Disposition` 优先，其次 URL 最后一段（就是 `curl -O` 的行为）。非法字符会被换掉 |
 | `timeout` | `15` | 秒，上限 120 |
 | `bindIp` | — | 绑定源 IP；留空走 WinHttp，填了切 libcurl 通道（同 webhook 的 `bindIp`，见上方「绑定源 IP」） |
+| `resolve` | — | 域名解析指向（`curl --resolve` 等价）；留空走 WinHttp，填了切 libcurl 通道，见上方「域名解析指向」 |
 | `headers` | — | 对象 `{"X-Token":"abc"}` 或数组 `["Name: Value"]`，内网下载要鉴权时用 |
 | `onExists` | `skip` | 同名文件已存在时：`skip` 跳过 / `overwrite` 覆盖 |
 | `backup` | `true` | 覆盖前是否把原文件复制成 `xxx.bak`（`onExists=skip` 时无意义） |
@@ -1411,15 +1441,17 @@ ql --webhook C:\path\spec.ini --body | jq .data.items[0]
 | 无状态码 · `TLS 握手失败 0x80072F8F` | 系统未启用 TLS 1.2 / 证书不受信 | 检查系统与证书 |
 | 无状态码 · `请求超时（超过 N 秒）` | 链路慢或服务不响应 | 调大 `timeout`，再查网络 |
 
-写了 `bindIp` 的条目走 libcurl 通道，同一类问题文案不同，末尾带 `（curl 错误号）`：
+写了 `bindIp` 或 `resolve` 的条目走 libcurl 通道，同一类问题文案不同，末尾带 `（curl 错误号）`：
 
 | 看到什么 | 说明 | 怎么处理 |
 |---|---|---|
 | `绑定源 IP 失败：<IP> 不是本机可用地址（curl 45）` | `bindIp` 不是本机网卡上的地址 | 用 `ipconfig` 查本机 IP；或换一块网卡的地址 |
-| `域名解析失败：…（curl 6）` / `无法连接到服务器：…（curl 7）` | DNS 查不到 / 端口不通或防火墙拦截 | 同上面 WinHttp 的 `0x80072EE7` / `0x80072EFE` 两行 |
+| `resolve 里没有匹配目标主机的条目：<host>:<port>…` | `resolve` 的 `host:port` 没对上 `target`（可能端口写错） | 按提示补一条 `host:port:地址`（https 默认 443、http 默认 80） |
+| `resolve 条目不对：…` | `resolve` 的地址不是 IP、端口不对或格式缺一段 | 改成 `host:port:IPv4/IPv6` 或对象写法 |
+| `域名解析失败：…（curl 6）` / `无法连接到服务器：…（curl 7）` | DNS 查不到 / 端口不通或防火墙拦截 | 同上面 WinHttp 的 `0x80072EE7` / `0x80072EFE` 两行；用了 `resolve` 时先核对映射 IP 与端口 |
 | `连接超时：服务器没有在 N 秒内完成请求（curl 28）` | 整次传输（连接 + 接收）超过 `timeout` | 调大 `timeout`，再查网络 |
 | `证书校验失败：…（curl 60）` / `TLS/SSL 握手失败：…（curl 35）` | 证书不受信 / TLS 握手失败 | 检查系统与证书（证书必须能被 Windows 系统证书库信任） |
-| `缺少 libcurl 库：…\lib\libcurl-x64.dll` | `bindIp` 条目需要这个 DLL，但文件不见了 | 从仓库/发行包把 `lib\libcurl-x64.dll` 放回去，或删掉该条的 `bindIp` |
+| `缺少 libcurl 库：…\lib\libcurl-x64.dll` | `bindIp` / `resolve` 条目需要这个 DLL，但文件不见了 | 从仓库/发行包把 `lib\libcurl-x64.dll` 放回去，或删掉该条的 `bindIp` / `resolve` |
 
 > 一句话区分：**带状态码的是"服务端回话了"（限流、鉴权、路径错），没有状态码的是"根本没聊上"（网络、代理、DNS、TLS）**。
 
@@ -2100,6 +2132,20 @@ UNC 路径（`\\server\share\…`）在所有 type 下都算**绝对路径**：�
     签名是 `(ptr, size, nmemb, userdata)`，返回实际处理的字节数；写文件用 `FileOpen(..., 'w')` +
     `RawWrite(Buffer)`，要用 `FileAppend` 记日志（`File` 对象没有 `Flush`）。
 
+82. **`CURLOPT_RESOLVE` 要的是 "host:port:数值地址" 列表，而且不匹配的条目会被静默忽略。**
+    IPv6 地址必须写成 `[addr]`（不然冒号会被当成 host/port 分隔符）；`resolve` 文件里每行一条，
+    统一由前端归一成 `host:port:地址` 再写进 `[req] ResolveFile`。最坑的是写错 `host:port`
+    时 libcurl 不报错、照常走 DNS —— 看起来"映射没生效"却找不到原因，所以 `CurlFetch` 解析完
+    会核对 URL 的 host + 默认端口，没一条对得上就直接报 `resolve 里没有匹配目标主机的条目`。
+    另外 curl 通道会读环境变量代理：机器上设了 `http_proxy` 时，`resolve` 映射到内网的假域名
+    也会被代理接管（返回 502 之类），测试脚本和排查时先把代理变量清掉或加进 `no_proxy`。
+
+83. **行尾问题靠 `.gitattributes` 钉死，不靠每个人的 `core.autocrlf`。**
+    仓库里的文本统一 `eol=lf`、`.bat`/`.cmd` 用 `eol=crlf`、二进制按 `binary` 处理；
+    不然 Windows 上 `core.autocrlf=true` 会不断把工作区文件改成 CRLF，`git status` 报一堆
+    没改过的文件、提交里混进整文件行尾 diff。加了属性后用 `git add --renormalize .` 过一次
+    索引即可（`run.bat` 这种原来以 CRLF 入库的文件会被归一成 LF 存储、签出仍是 CRLF）。
+
 ---
 
 ## 六、命令行（`ql`）
@@ -2415,12 +2461,16 @@ Windows 计划任务或别的工具，让它们调 `ql run <条目>` 就行（�
 - 请求只能同步等待，没有"取消请求"按钮（Esc 只是关面板，进程会跑到超时）。
 - `WinHttp` 走**系统代理设置**（IE/系统级代理），没有单独的代理配置项。代理只在浏览器里生效、
   系统代理没开时，工具这边会直连并失败；需要的话在 `launcher.ini` 里加代理注入属于后续迭代。
-- 走 libcurl 通道的条目（写了 `bindIp` 的 webhook / download）**不继承系统代理**，只认环境变量
+- 走 libcurl 通道的条目（写了 `bindIp` / `resolve` 的 webhook / download）**不继承系统代理**，只认环境变量
   `http_proxy` / `https_proxy` / `all_proxy` / `no_proxy`；要代理就在启动环境里设好这些变量。
   同一份配置里两种入口的代理来源不同（WinHttp = 系统代理，curl = 环境变量），排查代理问题时先看条目走的是哪条通道。
-- libcurl 通道需要 `lib\libcurl-x64.dll`（随仓库/发行包提供，官方 8.24.0 x64 构建）；缺失时带 `bindIp` 的条目
+  `resolve` 映射的目标同样受此影响：环境里设了 `http_proxy` 时，假域名请求会交给代理而不是直连映射 IP，
+  除非把它写进 `no_proxy`。
+- libcurl 通道需要 `lib\libcurl-x64.dll`（随仓库/发行包提供，官方 8.24.0 x64 构建）；缺失时带 `bindIp` / `resolve` 的条目
   直接报错，不会悄悄退回 WinHttp 直连。只有 x64 版，32 位宿主用不了。
-- `bindIp` 在 Windows 上只接受 IP 字面量（`192.168.1.3` / `fe80::1` 这类），写网卡名不生效（Windows 版 libcurl 的限制）。
+- `bindIp` 与 `resolve` 在 Windows 上只接受 IP 字面量（`192.168.1.3` / `fe80::1` 这类），不认网卡名或主机名（Windows 版 libcurl 的限制）。
+- `resolve` 只支持 http(s) 目标；`host:port` 必须与 `target` 完全对上（含默认端口 443/80），
+  多写的其它条目不会报错但只对重定向后的主机有意义。一条 `host:port` 只接受一个地址（不支持 curl 那种逗号多地址回退）。
 - **定时调度只在程序运行时有效**：退出启动器（托盘 → 退出）就没有任何定时任务了。
   要"开机就跑"，把 `run.bat` 放进启动项 —— 这属于用户自己的开机自启配置，程序不代劳。
 - 调度**不补跑、不重试**：关机/休眠期间错过的时刻直接作废，下次从当前时间往后算
@@ -2466,7 +2516,7 @@ node tools/build-exe.js
 | `config.json` / `launcher.ini` | ✅ | 重编译**不会覆盖**已存在的，别怕丢配置 |
 | `ui\` | ✅ | 界面（含 `ui\vendor\` 里的 YAML / TOML 解析器）；改界面不用重编译 |
 | `lib\WebView2Loader.dll` | ✅ | WebView2 加载器 |
-| `lib\libcurl-x64.dll` | 只有 `bindIp` 条目要 | 绑定源 IP（libcurl 通道）用。没有它时，`bindIp` 条目报错、其余条目照常；`lib\curl-licenses\` 一并带上 |
+| `lib\libcurl-x64.dll` | 只有 `bindIp` / `resolve` 条目要 | 绑定源 IP / 域名解析指向（libcurl 通道）用。没有它时这些条目报错、其余条目照常；`lib\curl-licenses\` 一并带上 |
 | `runtime\AutoHotkey64.exe` | 只有 `ahk` 类型要 | 跑别人的 `.ahk` 用。webhook / download 不依赖它，删掉也行 |
 | `ql.cmd` / `run.bat` | 可选 | 自己会判断同目录有没有 exe |
 

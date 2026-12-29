@@ -99,10 +99,16 @@ function serve() {
 
 function runAhk() {
   return new Promise(resolve => {
+    /* 清掉宿主环境里的代理变量：libcurl 通道会读 http_proxy/https_proxy/all_proxy，
+       resolve 用例要用假域名直连本地服务，不能绕到代理上去 */
+    const env = Object.assign({}, process.env, { QL_DL_BASE: 'http://127.0.0.1:' + PORT });
+    for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
+      delete env[k];
+    }
     const p = spawn(AHK, ['/ErrorStdOut', '/force', GEN], {
       cwd: ROOT,
       timeout: 90000,
-      env: Object.assign({}, process.env, { QL_DL_BASE: 'http://127.0.0.1:' + PORT })
+      env
     });
     let err = '';
     p.stderr.on('data', d => { err += d.toString(); });
@@ -157,6 +163,11 @@ async function main() {
   checks.push(['T13 bindIp 下载：日志状态 200', /T13 bindIp 下载\s+-> status=200\b/.test(log)]);
   checks.push(['T14 非法 bindIp：不落盘', !has('badip.bin')]);
   checks.push(['T14 非法 bindIp：报绑定失败', /T14 bindIp 非法\s+-> .*err=绑定源 IP 失败/.test(log)]);
+  checks.push(['T15 resolve 下载：字节一致', eq(read('resolved.bin'), PAYLOAD)]);
+  checks.push(['T15 resolve 下载：日志状态 200', /T15 resolve 下载\s+-> status=200\b/.test(log)]);
+  checks.push(['T16 resolve 不匹配：不落盘', !has('nomatch.bin')]);
+  checks.push(['T16 resolve 不匹配：错误说清原因',
+    /T16 resolve 不匹配\s+-> .*err=resolve 里没有匹配目标主机的条目/.test(log)]);
 
   let bad = 0;
   checks.forEach(([name, ok]) => {

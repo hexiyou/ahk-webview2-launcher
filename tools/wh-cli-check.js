@@ -56,6 +56,13 @@ const server = http.createServer((req, res) => {
   res.end(JSON.stringify({ ok: true, path: req.url, 中文: '值', list: [1, 2, 3] }));
 });
 
+/* 清掉宿主环境里的代理变量：libcurl 通道会读 http_proxy/https_proxy/all_proxy，
+   测试里解析指向假域名要直连本地服务，不能绕到代理上去 */
+const NO_PROXY_ENV = Object.assign({}, process.env);
+for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
+  delete NO_PROXY_ENV[k];
+}
+
 /* 跑一次子进程，收 stdout 和退出码 */
 function run(args, timeout = 60000) {
   return new Promise(resolve => {
@@ -63,7 +70,7 @@ function run(args, timeout = 60000) {
       ? path.join(DIST, 'QuickLaunch.exe')
       : AHK;
     const argv = USE_EXE ? args : [path.join(ROOT, 'launcher.ahk')].concat(args);
-    const p = spawn(cmd, argv, { cwd: ROOT, windowsHide: true });
+    const p = spawn(cmd, argv, { cwd: ROOT, windowsHide: true, env: NO_PROXY_ENV });
     let out = '', err = '';
     p.stdout.on('data', b => { out += b.toString('utf8'); });
     p.stderr.on('data', b => { err += b.toString('utf8'); });
@@ -83,6 +90,11 @@ function writeSpec(name, o) {
   if (o.url !== null) lines.push('Url=' + (o.url || ''));
   if (o.timeout) lines.push('Timeout=' + o.timeout);
   if (o.bindIp) lines.push('BindIp=' + o.bindIp);
+  if (o.resolve && o.resolve.length) {
+    const rf = path.join(dir, 'r.txt');
+    fs.writeFileSync(rf, o.resolve.join('\r\n') + '\r\n', 'utf8');
+    lines.push('ResolveFile=' + rf);
+  }
   if (o.headersFile) lines.push('HeadersFile=' + o.headersFile);
   if (o.bodyFile) lines.push('BodyFile=' + o.bodyFile);
   if (outDir !== null) lines.push('OutDir=' + outDir);
@@ -237,6 +249,74 @@ const readIni = p => {
   ok('bindIp download：文件落盘', !!j && fs.existsSync(path.join(s9.dir, 'dl', 'bound.json')), r.out.slice(0, 200));
   ok('bindIp download：内容正确', fs.existsSync(path.join(s9.dir, 'dl', 'bound.json'))
     && /"ok":true/.test(fs.readFileSync(path.join(s9.dir, 'dl', 'bound.json'), 'utf8')));
+
+  console.log('— 域名解析指向（resolve，libcurl 通道）');
+  const FAKE = 'ql-resolve.invalid';
+  const FAKE_URL = 'http://' + FAKE + ':' + port + '/echo';
+  const s10 = writeSpec('resolve', {
+    url: FAKE_URL, timeout: 10, resolve: [FAKE + ':' + port + ':127.0.0.1']
+  });
+  r = await run(['--webhook', s10.spec, '--json']);
+  j = null;
+  try { j = JSON.parse(r.out); } catch (e) {}
+  echo = null;
+  try { echo = JSON.parse((j && j.body) || ''); } catch (e) {}
+  eq('resolve：假域名照样拿到 200', j && j.status, 200);
+  ok('resolve：ok=true', !!j && j.ok === true, r.out.slice(0, 240));
+  ok('resolve：连的是映射过去的 127.0.0.1 服务（回显正常）',
+    !!echo && echo.path === '/echo' && echo.method === 'GET', JSON.stringify(echo));
+  ok('resolve：Host 头仍是原主机名（没被改成 IP）',
+    !!echo && echo.headers.host === FAKE + ':' + port, echo && echo.headers.host);
+
+  const s11 = writeSpec('resolve-bindip', {
+    url: FAKE_URL, method: 'POST', timeout: 10, bindIp: '127.0.0.1',
+    resolve: [FAKE + ':' + port + ':127.0.0.1'], headersFile: hf, bodyFile: bf
+  });
+  r = await run(['--webhook', s11.spec, '--json']);
+  j = null;
+  try { j = JSON.parse(r.out); } catch (e) {}
+  echo = null;
+  try { echo = JSON.parse((j && j.body) || ''); } catch (e) {}
+  ok('resolve + bindIp 可同时用：POST 头/体/Host 都对',
+    !!j && j.status === 200 && !!echo && echo.method === 'POST'
+    && echo.headers.host === FAKE + ':' + port
+    && echo.headers['x-curl-test'] === 'yes' && echo.body === '{"msg":"世界"}',
+    JSON.stringify(echo));
+
+  const s12 = writeSpec('resolve-mismatch', {
+    url: FAKE_URL, timeout: 10, resolve: ['other.invalid:' + port + ':127.0.0.1']
+  });
+  r = await run(['--webhook', s12.spec, '--json']);
+  j = null;
+  try { j = JSON.parse(r.out); } catch (e) {}
+  ok('resolve 没匹配目标主机：ok=false 且状态码 0', !!j && j.ok === false && j.status === 0, r.out);
+  ok('resolve 没匹配目标主机：错误说清缺什么',
+    !!j && /没有匹配目标主机的条目/.test(j.error || '') && /ql-resolve\.invalid/.test(j.error || ''),
+    j && j.error);
+
+  const s13 = writeSpec('resolve-badaddr', {
+    url: FAKE_URL, timeout: 10, resolve: [FAKE + ':' + port + ':not-an-ip']
+  });
+  r = await run(['--webhook', s13.spec, '--json']);
+  j = null;
+  try { j = JSON.parse(r.out); } catch (e) {}
+  ok('resolve 地址非 IP：报错并说明原因',
+    !!j && j.ok === false && /地址必须是 IPv4 \/ IPv6 字面量/.test(j.error || ''), j && j.error);
+
+  const s14 = writeSpec('resolve-dl', {
+    url: 'http://' + FAKE + ':' + port + '/ok', mode: 'download', timeout: 10,
+    resolve: [FAKE + ':' + port + ':127.0.0.1']
+  });
+  fs.writeFileSync(path.join(s14.dir, 'spec.ini'),
+    fs.readFileSync(path.join(s14.dir, 'spec.ini'), 'utf8')
+    + '[dl]\r\nSaveDir=' + path.join(s14.dir, 'dl') + '\r\nSaveName=resolved.json\r\n', 'utf8');
+  r = await run(['--webhook', s14.spec, '--json']);
+  j = null;
+  try { j = JSON.parse(r.out); } catch (e) {}
+  ok('resolve download：文件落盘且内容正确',
+    fs.existsSync(path.join(s14.dir, 'dl', 'resolved.json'))
+    && /"ok":true/.test(fs.readFileSync(path.join(s14.dir, 'dl', 'resolved.json'), 'utf8')),
+    r.out.slice(0, 200));
 
   server.close();
   console.log('\n' + (USE_EXE ? '编译版' : '脚本版') + '：通过 ' + pass + ' 项，失败 ' + fail + ' 项');

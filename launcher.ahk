@@ -1294,11 +1294,12 @@ DoWebhook(raw) {
     timeout := JsonNum(raw, 'timeout', 15)
     timeout := (timeout > 0) ? Min(timeout, 120) : 15
     bindIp := Trim(JsonStr(raw, 'bindIp'), ' `t')
+    resolveLines := JsonStrArray(raw, 'resolve')        ; 已由前端归一成 host:port:地址
 
     dir := HTTP_DIR '\' id
     try DirCreate(dir)
     ; 上一次的产物必须先清掉，否则轮询会立刻读到旧结果
-    for f in ['meta.ini', 'body.txt', 'spec.ini', 'h.txt', 'b.txt', 'b.bin']
+    for f in ['meta.ini', 'body.txt', 'spec.ini', 'h.txt', 'b.txt', 'b.bin', 'r.txt']
         try FileDelete(dir '\' f)
 
     /* multipart：有文件要传就整个走它，body 不参与。
@@ -1327,6 +1328,13 @@ DoWebhook(raw) {
         return
     }
     try FileAppend(hs, dir '\h.txt', 'UTF-8-RAW')
+
+    if (resolveLines.Length > 0) {
+        rtxt := ''
+        for rl in resolveLines
+            rtxt .= StrReplace(StrReplace(Trim(rl, ' `t'), "`r", ''), "`n", '') '`n'
+        try FileAppend(rtxt, dir '\r.txt', 'UTF-8-RAW')
+    }
 
     bodyKind := 'text', bodyPath := dir '\b.txt'
 
@@ -1382,6 +1390,8 @@ DoWebhook(raw) {
     IniWrite(url, spec, 'req', 'Url')
     if (bindIp != '')
         IniWrite(bindIp, spec, 'req', 'BindIp')
+    if (resolveLines.Length > 0)
+        IniWrite(dir '\r.txt', spec, 'req', 'ResolveFile')
     IniWrite(timeout, spec, 'req', 'Timeout')
     IniWrite(dir '\h.txt', spec, 'req', 'HeadersFile')
     IniWrite(bodyPath, spec, 'req', 'BodyFile')
@@ -2004,6 +2014,7 @@ DoDownload(raw) {
         reload:   JsonNum(raw, 'reload', 0) ? true : false,
         headers:  JsonStrArray(raw, 'headers'),
         bindIp:   Trim(JsonStr(raw, 'bindIp'), ' `t'),
+        resolve:  JsonStrArray(raw, 'resolve'),
         purpose:  ''
     })
 }
@@ -2048,6 +2059,12 @@ StartDownload(cfg) {
     id := cfg.id != '' ? cfg.id : 'd' A_TickCount
     timeout := (cfg.timeout > 0) ? Min(cfg.timeout, 120) : 15
     bindIp := cfg.HasOwnProp('bindIp') ? Trim(cfg.bindIp, ' `t') : ''
+    resolveLines := []
+    if cfg.HasOwnProp('resolve') && IsObject(cfg.resolve) {
+        for rl in cfg.resolve
+            if (Trim(rl, ' `t') != '')
+                resolveLines.Push(Trim(rl, ' `t'))
+    }
 
     saveDir := Trim(cfg.saveDir, ' `t')
     if (saveDir = '') {
@@ -2069,7 +2086,7 @@ StartDownload(cfg) {
 
     dir := HTTP_DIR '\' id
     try DirCreate(dir)
-    for f in ['meta.ini', 'body.txt', 'spec.ini', 'h.txt', 'b.txt']
+    for f in ['meta.ini', 'body.txt', 'spec.ini', 'h.txt', 'b.txt', 'r.txt']
         try FileDelete(dir '\' f)
 
     ; download 只发 GET、不带请求体；请求头照传（内网下载常要带 token）
@@ -2086,12 +2103,21 @@ StartDownload(cfg) {
     try FileAppend(hs, dir '\h.txt', 'UTF-8-RAW')
     try FileAppend('', dir '\b.txt', 'UTF-8-RAW')
 
+    if (resolveLines.Length > 0) {
+        rtxt := ''
+        for rl in resolveLines
+            rtxt .= StrReplace(StrReplace(rl, "`r", ''), "`n", '') '`n'
+        try FileAppend(rtxt, dir '\r.txt', 'UTF-8-RAW')
+    }
+
     spec := dir '\spec.ini'
     IniWrite('download', spec, 'req', 'Mode')
     IniWrite('GET', spec, 'req', 'Method')
     IniWrite(cfg.url, spec, 'req', 'Url')
     if (bindIp != '')
         IniWrite(bindIp, spec, 'req', 'BindIp')
+    if (resolveLines.Length > 0)
+        IniWrite(dir '\r.txt', spec, 'req', 'ResolveFile')
     IniWrite(timeout, spec, 'req', 'Timeout')
     IniWrite(dir '\h.txt', spec, 'req', 'HeadersFile')
     IniWrite(dir '\b.txt', spec, 'req', 'BodyFile')
@@ -4205,6 +4231,7 @@ WebhookMain(spec, opt := '') {
     bodyKind := IniRead(spec, 'req', 'BodyKind', 'text')
     outDir   := IniRead(spec, 'req', 'OutDir', '')
     bindIp   := Trim(IniRead(spec, 'req', 'BindIp', ''), ' `t')
+    resolveFile := Trim(IniRead(spec, 'req', 'ResolveFile', ''), ' `t')
 
     ; download 专用
     saveDir  := IniRead(spec, 'dl', 'SaveDir', '')
@@ -4232,10 +4259,10 @@ WebhookMain(spec, opt := '') {
 
     curlFile := ''
     try {
-        if (bindIp != '') {
-            ; 绑定源 IP 只有 libcurl 能做（WinHttp 无此接口）。
+        if (bindIp != '' || resolveFile != '') {
+            ; 绑定源 IP 与域名解析指向（--resolve 等价）只有 libcurl 能做（WinHttp 无对应接口）。
             ; 结果契约和 WinHttp 分支完全一致：status / errMsg / body 或 dl。
-            cr := CurlFetch(method, url, timeout, hdrsFile, bodyFile, bindIp, outDir)
+            cr := CurlFetch(method, url, timeout, hdrsFile, bodyFile, bindIp, resolveFile, outDir)
             curlFile := cr.file
             status := cr.status
             errMsg := cr.err
@@ -4391,12 +4418,14 @@ WebhookMain(spec, opt := '') {
 }
 
 ; ============================================================================
-;  libcurl 通道（只在 [req] BindIp 非空时使用）
+;  libcurl 通道（`[req] BindIp` 或 `ResolveFile` 非空时使用）
 ;  ---------------------------------------------------------------------------
-;  WinHttp 没有绑定源 IP 的接口。这里直接 DllCall 官方 libcurl-x64.dll
-;  （lib\libcurl-x64.dll，curl 官方 Windows 64 位构建）。
+;  WinHttp 没有绑定源 IP、也没有强制域名解析指向（curl --resolve）的接口。
+;  这里直接 DllCall 官方 libcurl-x64.dll（lib\libcurl-x64.dll，curl 官方 Windows 64 位构建）。
 ;
-;  · 只在 bindIp 非空时加载；BindIp 为空时一切照旧走 WinHttp，删掉 DLL 也能用其余功能。
+;  · 只在 bindIp 或 resolve 非空时加载；两个都没写时一切照旧走 WinHttp，删掉 DLL 也能用其余功能。
+;  · bindIp      → CURLOPT_INTERFACE；resolve（文件每行 host:port:地址）→ CURLOPT_RESOLVE，
+;                  连到指定 IP 但 Host 头、TLS SNI / 证书校验仍按原主机名走（同 curl --resolve）。
 ;  · 不继承 Windows 系统代理：libcurl 自己读环境变量 http_proxy / https_proxy /
 ;    all_proxy / no_proxy（Windows 上变量名不区分大小写）。要代理就在启动环境里设。
 ;  · 响应写进 outDir\resp.bin 再交给上层读/保存；回调里按字节原样落盘，不做字符集转换。
@@ -4445,6 +4474,50 @@ CurlSlistAdd(pAppend, list, s) {
     return p
 }
 
+; 取 URL 的 scheme / host / port（只认 http/https；严格按 URL 规则跳掉 userinfo）
+CurlUrlHostPort(url) {
+    if !RegExMatch(Trim(url, ' `t`r`n')
+        , 'i)^(https?)://(?:[^/?#@]*@)?(\[[^\]]+\]|[^/?#:]+)(?::(\d+))?', &m)
+        return { ok: false, host: '', port: 0 }
+    scheme := StrLower(m[1])
+    host := StrLower(m[2])
+    if (SubStr(host, 1, 1) = '[' && SubStr(host, -1) = ']')
+        host := SubStr(host, 2, StrLen(host) - 2)
+    portStr := ''
+    if (m.Count >= 3)
+        portStr := m[3]
+    port := (portStr != '') ? Integer(portStr) : (scheme = 'https' ? 443 : 80)
+    return { ok: true, host: host, port: port }
+}
+
+; 解析一行 "host:port:地址"（地址可带方括号；IPv6 输出统一补方括号，CURLOPT_RESOLVE 要求）
+CurlResolveLine(line) {
+    s := Trim(line, ' `t`r`n')
+    p1 := InStr(s, ':')
+    if (p1 < 2)
+        return { ok: false, err: '应为 host:port:地址（' s '）' }
+    host := StrLower(Trim(SubStr(s, 1, p1 - 1), ' `t'))
+    rest := SubStr(s, p1 + 1)
+    p2 := InStr(rest, ':')
+    if (p2 < 2)
+        return { ok: false, err: '应为 host:port:地址（' s '）' }
+    portStr := Trim(SubStr(rest, 1, p2 - 1), ' `t')
+    addr := Trim(SubStr(rest, p2 + 1), ' `t')
+    if (host = '' || RegExMatch(host, '[\s/?#@:\[\]]'))
+        return { ok: false, err: '主机名不合法（' host '）' }
+    if !RegExMatch(portStr, '^\d+$') || (port := Integer(portStr)) < 1 || port > 65535
+        return { ok: false, err: '端口不合法（' portStr '）' }
+    a := addr
+    if (SubStr(a, 1, 1) = '[' && SubStr(a, -1) = ']')
+        a := SubStr(a, 2, StrLen(a) - 2)
+    isV4 := RegExMatch(a, '^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$')
+    isV6 := InStr(a, ':') && RegExMatch(a, '^[0-9a-fA-F:.]+(%[A-Za-z0-9_.-]+)?$')
+    if (a = '' || (!isV4 && !isV6))
+        return { ok: false, err: '地址必须是 IPv4 / IPv6 字面量（' addr '）' }
+    shown := isV6 ? '[' a ']' : a
+    return { ok: true, host: host, port: port, line: host ':' port ':' shown }
+}
+
 CurlWriteCb(ptr, size, nmemb, userdata) {
     global CURL_OUT_FILE
     n := size * nmemb
@@ -4487,15 +4560,16 @@ CurlErrText(code, raw, bindIp, timeout) {
     }
 }
 
-CurlFetch(method, url, timeout, hdrsFile, bodyFile, bindIp, outDir) {
+CurlFetch(method, url, timeout, hdrsFile, bodyFile, bindIp, resolveFile, outDir) {
     global CURL_DLL, CURL_OUT_FILE, CURL_RESP_HEADERS
 
     if !FileExist(CURL_DLL)
-        throw Error('缺少 libcurl 库：' CURL_DLL '（绑定源 IP 的条目需要它；不用绑定请删掉 bindIp 字段）')
+        throw Error('缺少 libcurl 库：' CURL_DLL '（bindIp / resolve 条目需要它；不用这两个选项请删掉对应字段）')
 
     hMod := 0
     eh := 0
     slist := 0
+    resolveList := 0
     cbWrite := 0
     cbHeader := 0
     inited := false
@@ -4606,6 +4680,33 @@ CurlFetch(method, url, timeout, hdrsFile, bodyFile, bindIp, outDir) {
         bIface := CurlUtf8(bindIp)
         CurlOptPtr(pSetopt, eh, 10062, bIface.Ptr)        ; CURLOPT_INTERFACE
 
+        ; ---- 域名解析指向（CURLOPT_RESOLVE，等价 curl --resolve）----
+        if (resolveFile != '') {
+            if !FileExist(resolveFile)
+                throw Error('resolve 条目文件不存在：' resolveFile)
+            uh := CurlUrlHostPort(url)
+            if !uh.ok
+                throw Error('resolve 只支持 http(s) 地址：' url)
+            matched := false
+            Loop Read, resolveFile {
+                line := Trim(A_LoopReadLine, ' `t`r`n')
+                if (line = '' || SubStr(line, 1, 1) = ';')
+                    continue
+                rl := CurlResolveLine(line)
+                if !rl.ok
+                    throw Error('resolve 条目不对：' rl.err)
+                if (rl.host = uh.host && rl.port = uh.port)
+                    matched := true
+                resolveList := CurlSlistAdd(pSlistAppend, resolveList, rl.line)
+            }
+            ; libcurl 对匹配不上的条目是静默忽略的 —— 配置写错 host/端口就等于没写，
+            ; 那请求会照常走 DNS；这里直接拦下来，别让人以为绑了映射。
+            if !matched
+                throw Error('resolve 里没有匹配目标主机的条目：' uh.host ':' uh.port
+                    . '（需要写成 ' uh.host ':' uh.port ':地址）')
+            CurlOptPtr(pSetopt, eh, 10203, resolveList)   ; CURLOPT_RESOLVE
+        }
+
         if (m = 'HEAD') {
             CurlOptInt(pSetopt, eh, 44, 1)                ; CURLOPT_NOBODY
         } else {
@@ -4672,6 +4773,8 @@ CurlFetch(method, url, timeout, hdrsFile, bodyFile, bindIp, outDir) {
             try CallbackFree(cbHeader)
         if (slist && pSlistFree)
             try DllCall(pSlistFree, 'ptr', slist)
+        if (resolveList && pSlistFree)
+            try DllCall(pSlistFree, 'ptr', resolveList)
         if (eh && pCleanup)
             try DllCall(pCleanup, 'ptr', eh)
         if (inited && pGlobalCleanup)

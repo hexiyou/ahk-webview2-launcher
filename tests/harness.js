@@ -50,7 +50,7 @@ const DEFAULT_NAMES = [
   'fileUrlToPath',
   /* 参数取值 */
   'resolveParamValues', 'assignTokens', 'fillTemplate', 'fillQuery',
-  'tplVars', 'templateIssues', 'joinTokens', 'applyParams', 'normalizeMultipart',
+  'tplVars', 'templateIssues', 'joinTokens', 'applyParams', 'normalizeMultipart', 'parseResolve',
   /* 内置模板变量（{{@config}} / {{@fp}}） */
   'isBuiltinKey', 'jsonStr', 'utf8b64', 'builtinValue', 'hasBuiltin', 'isObjBody', 'builtinIssues',
   'guardHash', 'fpDesc',

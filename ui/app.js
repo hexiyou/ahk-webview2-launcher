@@ -615,7 +615,9 @@
     const vars = tplVars(srcs);
     /* multipart 写坏了也要报 —— 它不会让 templateIssues 自己发现问题，
        但「静默退化成普通 body」比报错难查得多 */
-    const pre = (item.mpErr ? [item.mpErr] : []).concat(builtinIssues(srcs));
+    const pre = (item.mpErr ? [item.mpErr] : [])
+      .concat(item.resolveErr ? [item.resolveErr] : [])
+      .concat(builtinIssues(srcs));
     if (!decl.length) return { err: pre, warn: Array.from(vars) };
 
     const known = new Set(decl.map(p => p.name));
@@ -906,12 +908,85 @@
     return { files: files, fields: fields };
   }
 
+  /* 域名解析指向（类似 curl --resolve / CURLOPT_RESOLVE）：把三种配置写法统一成
+     "host:port:地址"（IPv6 地址带方括号），交给 AHK 写进 r.txt 并设置 CURLOPT_RESOLVE。
+       · 对象：{ "api.example.com": "127.0.0.1", "api.example.com:8443": "10.0.0.5" }
+       · 数组：["api.example.com:443:127.0.0.1", ...]
+       · 字符串："api.example.com:443:127.0.0.1"
+     端口省略时按 target 的协议补 80 / 443；只接受 IP 字面量（Windows 版 libcurl 的
+     CURLOPT_RESOLVE 要的是数值地址）。返回 { list, err }，err 非空时由 templateIssues 拦下。 */
+  function parseResolve(raw, target) {
+    if (raw == null || raw === '') return { list: [], err: '' };
+    const errs = [];
+    const list = [];
+    const byKey = {};
+    const mScheme = /^([a-z][a-z0-9+.-]*):\/\//i.exec(String(target || '').trim());
+    const scheme = mScheme ? mScheme[1].toLowerCase() : '';
+    const defPort = scheme === 'https' ? 443 : (scheme === 'http' ? 80 : 0);
+    const isV4 = s => {
+      const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+      return !!m && m.slice(1).every(x => Number(x) <= 255);
+    };
+    const isV6 = s => {
+      const core = String(s).replace(/%.*$/, '');
+      return core.includes(':') && /^[0-9a-fA-F:.]+$/.test(core) && core.split('::').length <= 2;
+    };
+    const add = (label, host, port, addr) => {
+      const h = String(host == null ? '' : host).trim().toLowerCase();
+      let p = String(port == null ? '' : port).trim();
+      const a = String(addr == null ? '' : addr).trim().replace(/^\[/, '').replace(/\]$/, '');
+      if (!h || /[\s/?#@:\[\]]/.test(h)) { errs.push(label + '：主机名不合法（' + h + '）'); return; }
+      if (p === '') {
+        if (!defPort) { errs.push(label + '：没写端口，且 target 不是 http(s) 地址，补不出默认端口'); return; }
+        p = String(defPort);
+      }
+      if (!/^\d+$/.test(p) || Number(p) < 1 || Number(p) > 65535) { errs.push(label + '：端口不合法（' + p + '）'); return; }
+      if (!isV4(a) && !isV6(a)) { errs.push(label + '：地址不是 IPv4 / IPv6 字面量（' + a + '）'); return; }
+      const shown = isV6(a) ? '[' + a + ']' : a;
+      const line = h + ':' + Number(p) + ':' + shown;
+      const key = h + ':' + Number(p);
+      if (byKey[key] && byKey[key] !== line) {
+        errs.push(label + '：同一个 ' + key + ' 写了多个地址（' + byKey[key].split(':').pop() + ' / ' + shown + '）');
+        return;
+      }
+      if (!byKey[key]) { byKey[key] = line; list.push(line); }
+    };
+    const parseLine = s => {
+      const t = String(s).trim();
+      if (!t) return;
+      const p1 = t.indexOf(':');
+      const rest = p1 > 0 ? t.slice(p1 + 1) : '';
+      const p2 = rest.indexOf(':');
+      if (p1 < 1 || p2 < 1) { errs.push('resolve 条目格式不对（' + t + '），应为 host:port:地址'); return; }
+      add('resolve「' + t + '」', t.slice(0, p1), rest.slice(0, p2), rest.slice(p2 + 1));
+    };
+    if (Array.isArray(raw)) {
+      raw.forEach(x => { if (x != null) parseLine(x); });
+    } else if (typeof raw === 'object') {
+      Object.keys(raw).forEach(k => {
+        const key = String(k).trim();
+        const ci = key.indexOf(':');
+        const v = raw[k];
+        if (typeof v !== 'string') { errs.push('resolve「' + key + '」：地址必须是字符串'); return; }
+        if (ci >= 0) add('resolve「' + key + '」', key.slice(0, ci), key.slice(ci + 1), v);
+        else add('resolve「' + key + '」', key, '', v);
+      });
+    } else if (typeof raw === 'string') {
+      parseLine(raw);
+    } else {
+      errs.push('resolve 必须是对象 / 字符串数组 / 字符串');
+    }
+    if (errs.length) return { list: [], err: errs.join('；') };
+    return { list: list, err: '' };
+  }
+
   function normalizeItem(raw, i) {
     const it = raw || {};
     const type = it.type || 'app';
     /* multipart 写了但一个能用的文件都没有 —— 这种最容易悄悄失效：
        配置里明明有这一段，跑起来却按普通 body 发出去，一声不响 */
     const mp = normalizeMultipart(it.multipart);
+    const rsv = parseResolve(it.resolve, it.target);
     return {
       id: it.id || ('item-' + i),
       name: it.name || '未命名',
@@ -942,6 +1017,9 @@
       /* 绑定源 IP：空 = 走 WinHttp（缺省，删掉 DLL 也能用）；填了 = 走 libcurl 通道。
          只接受 IP 字面量（Windows 上的 libcurl 不支持网卡名），非法值的报错由 AHK 给。 */
       bindIp: String(it.bindIp ?? it.bindip ?? '').trim(),
+      /* 域名解析指向（类似 curl --resolve）：条目统一成 host:port:地址；空 = 照旧 WinHttp */
+      resolve: rsv.list,
+      resolveErr: rsv.err,
       /* multipart 文件上传（等价 curl -F）。有它就整个走 multipart，body 不参与。
          这里的 path 也会过一遍模板替换，所以 "path": "{{file}}" 能配合 params 用。 */
       multipart: mp,
@@ -2335,6 +2413,7 @@
       body: buildBody(item),
       timeout: item.timeout,
       bindIp: item.bindIp || '',
+      resolve: item.resolve || [],
       quiet: quiet ? 1 : 0,
       mpFiles: mp.files,
       mpFields: mp.fields
@@ -2824,7 +2903,8 @@
       onExists: item.onExists,
       backup: item.backup ? 1 : 0,
       reload: item.reload ? 1 : 0,
-      bindIp: item.bindIp || ''
+      bindIp: item.bindIp || '',
+      resolve: item.resolve || []
     });
   }
 

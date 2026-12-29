@@ -178,6 +178,26 @@ DL_Probe() {
     ok := DLDone('t14')
     DLW('T14 bindIp 非法     -> ' (ok ? DLMeta('t14') : '超时'))
 
+    ; ---------- 15. 域名解析指向（resolve）：假域名映射到本地服务 ----------
+    fakeUrl := '', fakeEntry := ''
+    if RegExMatch(base, '^http://127\.0\.0\.1:(\d+)$', &m) {
+        fakeUrl := 'http://ql-resolve.invalid:' m[1] '/plain.bin'
+        fakeEntry := 'ql-resolve.invalid:' m[1] ':127.0.0.1'
+    }
+    DLSave(out, 'resolved.bin')
+    StartDownload({id: 't15', url: fakeUrl, saveDir: out, name: 'resolved.bin', timeout: 10
+        , onExists: 'overwrite', backup: false, reload: false, purpose: '', resolve: [fakeEntry]})
+    ok := DLDone('t15')
+    DLW('T15 resolve 下载    -> ' (ok ? DLMeta('t15') : '超时'))
+
+    ; ---------- 16. resolve 不匹配目标主机：必须失败且不落盘 ----------
+    DLSave(out, 'nomatch.bin')
+    otherEntry := RegExMatch(fakeEntry, '^(ql-resolve\.invalid):', &mm) ? ('other.invalid:' SubStr(fakeEntry, StrLen(mm[1]) + 2)) : 'other.invalid:18082:127.0.0.1'
+    StartDownload({id: 't16', url: fakeUrl, saveDir: out, name: 'nomatch.bin', timeout: 10
+        , onExists: 'overwrite', backup: false, reload: false, purpose: '', resolve: [otherEntry]})
+    ok := DLDone('t16')
+    DLW('T16 resolve 不匹配  -> ' (ok ? DLMeta('t16') : '超时'))
+
     ; 收尾：给还没跑完的 job 一点时间，避免和子进程收尾撞在一起
     Sleep(600)
     DLW('DONE')

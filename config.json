@@ -480,6 +480,52 @@
       "backup": false,
       "timeout": 10,
       "accent": "#f59e0b"
+    },
+    {
+      "id": "dbg-resolve-webhook",
+      "name": "调试：域名解析指向的 webhook",
+      "subtitle": "resolve 把 ql-resolve.invalid 指到 127.0.0.1 · 走 libcurl 通道（示例地址，按需改）",
+      "keywords": [
+        "resolve",
+        "debug",
+        "webhook",
+        "域名解析"
+      ],
+      "icon": "🧭",
+      "type": "webhook",
+      "group": "net",
+      "target": "http://ql-resolve.invalid:8080/ping",
+      "method": "GET",
+      "resolve": {
+        "ql-resolve.invalid:8080": "127.0.0.1"
+      },
+      "timeout": 10,
+      "pinned": false,
+      "accent": "#14b8a6"
+    },
+    {
+      "id": "dbg-resolve-download",
+      "name": "调试：域名解析指向的下载",
+      "subtitle": "resolve 把 ql-resolve.invalid 指到 127.0.0.1 · 走 libcurl 通道（示例地址，按需改）",
+      "keywords": [
+        "resolve",
+        "debug",
+        "download",
+        "域名解析"
+      ],
+      "icon": "⬇",
+      "type": "download",
+      "group": "net",
+      "target": "http://ql-resolve.invalid:8080/ping",
+      "savePath": "%TEMP%",
+      "fileName": "resolve-debug.txt",
+      "resolve": {
+        "ql-resolve.invalid:8080": "127.0.0.1"
+      },
+      "onExists": "overwrite",
+      "backup": false,
+      "timeout": 10,
+      "accent": "#14b8a6"
     }
   ],
   "groups": [
